@@ -1,0 +1,523 @@
+[
+  {
+    "osmId": "W/622496483",
+    "categorySlug": "airport",
+    "nameEn": "Hazrat Shahjalal International Airport",
+    "addressEn": "Sector 1, Kurmitola, Khilkhet, Dhaka Division",
+    "lat": 23.843144,
+    "lng": 90.405303,
+    "city": "Dhaka",
+    "state": "ঢাকা বিভাগ",
+    "nameBn": "হযরত শাহজালাল আন্তর্জাতিক বিমানবন্দর"
+  },
+  {
+    "osmId": "W/480343344",
+    "categorySlug": "airport",
+    "nameEn": "Shah Amanat International Airport",
+    "addressEn": "Sea Beach Road, Chattogram, Chattogram Division",
+    "lat": 22.253678,
+    "lng": 91.819682,
+    "city": "চট্টগ্রাম",
+    "state": "চট্টগ্রাম বিভাগ",
+    "nameBn": "শাহ আমানত আন্তর্জাতিক বিমানবন্দর"
+  },
+  {
+    "osmId": "W/519013184",
+    "categorySlug": "airport",
+    "nameEn": "M.A.G. Osmani International Airport",
+    "addressEn": "Sylhet, Sylhet Division",
+    "lat": 24.963849,
+    "lng": 91.86123,
+    "city": "সিলেট",
+    "state": "সিলেট বিভাগ",
+    "nameBn": "এম এ জি ওসমানী আন্তর্জাতিক বিমানবন্দর"
+  },
+  {
+    "osmId": "W/127625837",
+    "categorySlug": "airport",
+    "nameEn": "Cox's Bazar Airport",
+    "addressEn": "Airport Road, Hotel Motel Zone, Chattogram Division",
+    "lat": 21.457169,
+    "lng": 91.963657,
+    "city": "কক্সবাজার",
+    "state": "চট্টগ্রাম বিভাগ",
+    "nameBn": "কক্সবাজার বিমানবন্দর"
+  },
+  {
+    "osmId": "W/398163337",
+    "categorySlug": "airport",
+    "nameEn": "Saidpur Airport",
+    "addressEn": "Saidpur - Parbotipur Road, Belaichandi, Rangpur Division",
+    "lat": 25.757941,
+    "lng": 88.909424,
+    "city": "বেলাইচণ্ডি ইউনিয়ন",
+    "state": "রংপুর বিভাগ",
+    "nameBn": "সৈয়দপুর বিমানবন্দর"
+  },
+  {
+    "osmId": "W/533133982",
+    "categorySlug": "airport",
+    "nameEn": "Jessore Airport",
+    "addressEn": "Airport Bypass Road, Jashore, Khulna Division",
+    "lat": 23.184062,
+    "lng": 89.160357,
+    "city": "যশোর",
+    "state": "খুলনা বিভাগ",
+    "nameBn": "যশোর বিমানবন্দর"
+  },
+  {
+    "osmId": "W/499091931",
+    "categorySlug": "airport",
+    "nameEn": "Shah Makhdum Airport",
+    "addressEn": "Rajshahi - Naogaon Highway, পবা উপজেলা, রাজশাহী বিভাগ",
+    "lat": 24.438297,
+    "lng": 88.614258,
+    "city": "পবা উপজেলা",
+    "state": "রাজশাহী বিভাগ",
+    "nameBn": "শাহ মখদুম বিমানবন্দর"
+  },
+  {
+    "osmId": "W/528002522",
+    "categorySlug": "airport",
+    "nameEn": "Barisal Airport",
+    "addressEn": "ঢাকা-বরিশাল মহাসড়ক, বাবুগঞ্জ উপজেলা, বরিশাল বিভাগ",
+    "lat": 22.803941,
+    "lng": 90.300622,
+    "city": "বাবুগঞ্জ উপজেলা",
+    "state": "বরিশাল বিভাগ",
+    "nameBn": "বরিশাল বিমানবন্দর"
+  },
+  {
+    "osmId": "W/429426172",
+    "categorySlug": "railway_station",
+    "nameEn": "Kamalapur Railway Station",
+    "addressEn": "Outer Circular Road, Kamalapur, Dhaka Division",
+    "lat": 23.73054,
+    "lng": 90.426858,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ",
+    "nameBn": "কমলাপুর রেলওয়ে স্টেশন"
+  },
+  {
+    "osmId": "N/9851701312",
+    "categorySlug": "railway_station",
+    "nameEn": "Chattogram Railway Station",
+    "addressEn": "Ice Factory Road, Agrabad, Chattogram Division",
+    "lat": 22.334021,
+    "lng": 91.829558,
+    "city": "চট্টগ্রাম",
+    "state": "চট্টগ্রাম বিভাগ",
+    "nameBn": "চট্টগ্রাম রেলওয়ে স্টেশন"
+  },
+  {
+    "osmId": "N/9846219004",
+    "categorySlug": "railway_station",
+    "nameEn": "Sylhet Railway Station",
+    "addressEn": "South Surma, Sylhet Division",
+    "lat": 24.881761,
+    "lng": 91.867988,
+    "city": "সিলেট",
+    "state": "সিলেট বিভাগ",
+    "nameBn": "সিলেট রেলওয়ে স্টেশন"
+  },
+  {
+    "osmId": "W/205188967",
+    "categorySlug": "railway_station",
+    "nameEn": "Rajshahi Railway Station",
+    "addressEn": "Station Road, Kadirgonj, Rajshahi Division",
+    "lat": 24.375014,
+    "lng": 88.608529,
+    "city": "রাজশাহী",
+    "state": "রাজশাহী বিভাগ"
+  },
+  {
+    "osmId": "W/627388992",
+    "categorySlug": "railway_station",
+    "nameEn": "Remodeling Khulna Railway Station",
+    "addressEn": "Railway Hospital Rd, Roypara, Khulna Division",
+    "lat": 22.821694,
+    "lng": 89.5564,
+    "city": "খুলনা",
+    "state": "খুলনা বিভাগ"
+  },
+  {
+    "osmId": "N/11821756863",
+    "categorySlug": "hospital",
+    "nameEn": "Dhaka Medical College Hospital Bus stop, Bokshebazar, LaneDhaka, Dhaka",
+    "addressEn": "Zahir Raihan Road, Bokshibazar, Dhaka Division",
+    "lat": 23.724423,
+    "lng": 90.397726,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "W/607384024",
+    "categorySlug": "hospital",
+    "nameEn": "Bangabandhu Sheikh Mujibur Rahman Science and Technology University",
+    "addressEn": "Gopalganj, Dhaka Division",
+    "lat": 22.965997,
+    "lng": 89.817318,
+    "city": "গোপালগঞ্জ",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "N/3889036052",
+    "categorySlug": "hospital",
+    "nameEn": "Eastern Medical College & Hospital",
+    "addressEn": "Dhaka–Comilla Highway, Kalakochua, Chattogram Division",
+    "lat": 23.478969,
+    "lng": 91.073136,
+    "city": "কালাকচুয়া",
+    "state": "চট্টগ্রাম বিভাগ"
+  },
+  {
+    "osmId": "W/537333815",
+    "categorySlug": "hospital",
+    "nameEn": "Staff Quarters, Sylhet MAG Osmani Medical College and Hospital",
+    "addressEn": "South Surma, Sylhet Division",
+    "lat": 24.900817,
+    "lng": 91.863589,
+    "city": "সিলেট",
+    "state": "সিলেট বিভাগ"
+  },
+  {
+    "osmId": "W/1117447133",
+    "categorySlug": "hospital",
+    "nameEn": "Rajshahi Medical College Hospital,Rajshahi",
+    "addressEn": "Rajshahi Medical College Road, Kadirgonj, Rajshahi Division",
+    "lat": 24.372001,
+    "lng": 88.586395,
+    "city": "রাজশাহী",
+    "state": "রাজশাহী বিভাগ"
+  },
+  {
+    "osmId": "W/551374316",
+    "categorySlug": "hospital",
+    "nameEn": "Khulna Medical College Hospital",
+    "addressEn": "Boyra Main Road, Pabla, Khulna Division",
+    "lat": 22.82894,
+    "lng": 89.537463,
+    "city": "Khulna",
+    "state": "খুলনা বিভাগ"
+  },
+  {
+    "osmId": "W/180018211",
+    "categorySlug": "hospital",
+    "nameEn": "Rangpur Medical College Hospital",
+    "addressEn": "Dhap Road, Rangpur, Rangpur Division",
+    "lat": 25.767324,
+    "lng": 89.232715,
+    "city": "রংপুর",
+    "state": "রংপুর বিভাগ"
+  },
+  {
+    "osmId": "W/539150070",
+    "categorySlug": "hospital",
+    "nameEn": "Mymensingh Medical College Hospital (MMCH) ময়মনসিংহ মেডিকেল কলেজ হাসপাতাল",
+    "addressEn": "Dhaka-Mymensingh Highway, Mymensingh, Mymensingh Division",
+    "lat": 24.743656,
+    "lng": 90.409017,
+    "city": "ময়মনসিংহ",
+    "state": "ময়মনসিংহ বিভাগ",
+    "nameBn": "Mymensingh Medical College Hospital (MMCH) ময়মনসিংহ মেডিকেল কলেজ হাসপাতাল"
+  },
+  {
+    "osmId": "W/602377219",
+    "categorySlug": "hospital",
+    "nameEn": "Sher-E Bangla Medical College Hospital",
+    "addressEn": "Bandh Road, Barishal, Barishal Division",
+    "lat": 22.686465,
+    "lng": 90.361736,
+    "city": "বরিশাল",
+    "state": "বরিশাল বিভাগ",
+    "nameBn": "শের-ই-বাংলা মেডিকেল কলেজ হাসপাতাল"
+  },
+  {
+    "osmId": "N/3332850774",
+    "categorySlug": "university",
+    "nameEn": "University of Dhaka, Institute of Leather and Technology",
+    "addressEn": "Hazaribag Bazar Road, Hazaribagh, Dhaka Division",
+    "lat": 23.733103,
+    "lng": 90.368848,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "N/11818533760",
+    "categorySlug": "university",
+    "nameEn": "Palashi Bazar Masjid, Palashi Bazar, BUET Market, Dhaka",
+    "addressEn": "Zahir Raihan Road, Bokshibazar, Dhaka Division",
+    "lat": 23.727029,
+    "lng": 90.3898,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "W/235101494",
+    "categorySlug": "university",
+    "nameEn": "Jahangirnagar University",
+    "addressEn": "Dhaka - Aricha Highway, Savar, Dhaka Division",
+    "lat": 23.882549,
+    "lng": 90.267039,
+    "city": "savar, Dhaka",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "N/7831922816",
+    "categorySlug": "university",
+    "nameEn": "University of Chittagong Library",
+    "addressEn": "Faculty of Biological Sciences Road, Hathazari, Chattogram Division",
+    "lat": 22.470642,
+    "lng": 91.784847,
+    "city": "হাটহাজারী",
+    "state": "চট্টগ্রাম বিভাগ"
+  },
+  {
+    "osmId": "N/1969788209",
+    "categorySlug": "university",
+    "nameEn": "University of Rajshahi",
+    "addressEn": "সড়ক ১৮, Talaimari, Rajshahi Division",
+    "lat": 24.368388,
+    "lng": 88.637621,
+    "city": "রাজশাহী",
+    "state": "রাজশাহী বিভাগ"
+  },
+  {
+    "osmId": "W/1016511610",
+    "categorySlug": "university",
+    "nameEn": "Shahjalal University of Science and Technology",
+    "addressEn": "University Ave, South Surma, Sylhet Division",
+    "lat": 24.92002,
+    "lng": 91.831402,
+    "city": "Sylhet",
+    "state": "সিলেট বিভাগ",
+    "nameBn": "শাহজালাল বিজ্ঞান ও প্রযুক্তি বিশ্ববিদ্যালয়"
+  },
+  {
+    "osmId": "W/627577284",
+    "categorySlug": "university",
+    "nameEn": "Khulna University",
+    "addressEn": "Khulna-Satkhira Highway, Zero Point, Khulna Division",
+    "lat": 22.801444,
+    "lng": 89.534237,
+    "city": "Khulna",
+    "state": "খুলনা বিভাগ"
+  },
+  {
+    "osmId": "W/750974416",
+    "categorySlug": "university",
+    "nameEn": "Bangladesh Agricultural University",
+    "addressEn": "Eastern Bypass, Mymensingh, Mymensingh, Mymensingh Division",
+    "lat": 24.723167,
+    "lng": 90.43032,
+    "city": "ময়মনসিংহ",
+    "state": "ময়মনসিংহ বিভাগ"
+  },
+  {
+    "osmId": "W/540654062",
+    "categorySlug": "university",
+    "nameEn": "Begum Rokeya University",
+    "addressEn": "Krishnacura Road, Rangpur, Rangpur Division",
+    "lat": 25.716203,
+    "lng": 89.260441,
+    "city": "রংপুর",
+    "state": "রংপুর বিভাগ"
+  },
+  {
+    "osmId": "W/513966194",
+    "categorySlug": "university",
+    "nameEn": "University of Barisal",
+    "addressEn": "Shaheed Abdur Rab Serniabat Bridge, Barishal, Barishal Division",
+    "lat": 22.659967,
+    "lng": 90.363381,
+    "city": "বরিশাল",
+    "state": "বরিশাল বিভাগ",
+    "nameBn": "বরিশাল বিশ্ববিদ্যালয়"
+  },
+  {
+    "osmId": "N/12009446879",
+    "categorySlug": "government_office",
+    "nameEn": "Sangsad Bhaban South Plaza Jame Masjid",
+    "addressEn": "Sangsad Bhaban Road, Sobhanbag, Dhaka Division",
+    "lat": 23.760658,
+    "lng": 90.378623,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "N/4547663196",
+    "categorySlug": "government_office",
+    "nameEn": "Dhaka Medical College Hospital Burn Unit",
+    "addressEn": "Zahir Raihan Sharani Road, Azimpur, Dhaka Division",
+    "lat": 23.725562,
+    "lng": 90.398741,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "R/8665449",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Lalbagh Fort",
+    "addressEn": "Lalbagh Road, Lalbag, Dhaka Division",
+    "lat": 23.718843,
+    "lng": 90.388153,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ",
+    "nameBn": "লালবাগ কেল্লা"
+  },
+  {
+    "osmId": "R/8665455",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Ahsan Manzil",
+    "addressEn": "Ahsanullah Road, Babu bazar, Dhaka Division",
+    "lat": 23.708477,
+    "lng": 90.405599,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "W/174845812",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Bangladesh National Monument",
+    "addressEn": "Savar Cantonment, Dhaka Division",
+    "lat": 23.911296,
+    "lng": 90.254698,
+    "city": "নবীনগর",
+    "state": "ঢাকা বিভাগ",
+    "nameBn": "জাতীয় স্মৃতিসৌধ"
+  },
+  {
+    "osmId": "R/14937802",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Sundarbans",
+    "addressEn": "খুলনা বিভাগ",
+    "lat": 22.023989,
+    "lng": 89.313604,
+    "city": null,
+    "state": "খুলনা বিভাগ"
+  },
+  {
+    "osmId": "W/527240041",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Cox's Bazar-Teknaf Sea Beach Road",
+    "addressEn": "Ukhia Upazila, Chattogram Division",
+    "lat": 21.133835,
+    "lng": 92.086022,
+    "city": "কক্সবাজার",
+    "state": "চট্টগ্রাম বিভাগ"
+  },
+  {
+    "osmId": "N/9873260928",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Sajek Valley - সাজেক ভ্যালি / মেঘের উপত্যকায় জীবন",
+    "addressEn": "Sajek, Sajek, Chattogram Division",
+    "lat": 23.390922,
+    "lng": 92.285505,
+    "city": "Sajek BGB, Dighinala - Sajek Rd",
+    "state": "চট্টগ্রাম বিভাগ",
+    "nameBn": "Sajek Valley - সাজেক ভ্যালি / মেঘের উপত্যকায় জীবন"
+  },
+  {
+    "osmId": "W/447800259",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Sixty Dome Mosque",
+    "addressEn": "Old Rupsa Bagerhat Road, Bagerhat, Khulna Division",
+    "lat": 22.674501,
+    "lng": 89.741822,
+    "city": "বাগেরহাট",
+    "state": "খুলনা বিভাগ"
+  },
+  {
+    "osmId": "W/235843608",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Ruins of the Buddhist Vihara at Paharpur",
+    "addressEn": "Jamalganj-Paharpur Rd, Joypurhat, বদলগাছী উপজেলা, রাজশাহী বিভাগ",
+    "lat": 25.03145,
+    "lng": 88.978088,
+    "city": "বদলগাছী উপজেলা",
+    "state": "রাজশাহী বিভাগ"
+  },
+  {
+    "osmId": "N/2477823292",
+    "categorySlug": "tourist_attraction",
+    "nameEn": "Kuakata Sea Beach",
+    "addressEn": "Kuakata, Barishal Division",
+    "lat": 21.813085,
+    "lng": 90.122647,
+    "city": "কুয়াকাটা",
+    "state": "বরিশাল বিভাগ",
+    "nameBn": "কুয়াকাটা সমুদ্র সৈকত"
+  },
+  {
+    "osmId": "N/11721790536",
+    "categorySlug": "landmark",
+    "nameEn": "Padma Multipurpose Bridge Viewpoint, Mawa, Zazira",
+    "addressEn": "Mawa-Bhanga Expressway, Naodoba, Dhaka Division",
+    "lat": 23.442505,
+    "lng": 90.26658,
+    "city": "নাওডোবা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "N/11626625961",
+    "categorySlug": "landmark",
+    "nameEn": "Bangabandhu Square, Railway bridge, Dhaka - Mawa Hwy, Mawa",
+    "addressEn": "Mawa, Dhaka Division",
+    "lat": 23.478122,
+    "lng": 90.267021,
+    "city": "মাওয়া",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "W/1083395350",
+    "categorySlug": "bus_terminal",
+    "nameEn": "Puraton Gabtoli Mini Truck Terminal Masjid",
+    "addressEn": "Mirpur Road, Gabtali, Dhaka Division",
+    "lat": 23.782527,
+    "lng": 90.348044,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "W/367287834",
+    "categorySlug": "bus_terminal",
+    "nameEn": "Sayedabad Bus Terminal",
+    "addressEn": "Autish Dipankar Road, Saydabad, Dhaka Division",
+    "lat": 23.71535,
+    "lng": 90.427544,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ",
+    "nameBn": "সায়দাবাদ বাস টার্মিনাল"
+  },
+  {
+    "osmId": "N/11939487311",
+    "categorySlug": "bus_terminal",
+    "nameEn": "S A Paribahan Parcel Service (New Office), Mohakhali Bus Terminal",
+    "addressEn": "Shahid Tajuddin Ahmad Avenue, Gulshan, Dhaka Division",
+    "lat": 23.774077,
+    "lng": 90.399322,
+    "city": "ঢাকা",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "N/14062089321",
+    "categorySlug": "shopping_center",
+    "nameEn": "The Raymond Shop",
+    "addressEn": "Prantapath, Kawran Bazar, Dhaka Division",
+    "lat": 23.751257,
+    "lng": 90.390455,
+    "city": "Dhaka",
+    "state": "ঢাকা বিভাগ"
+  },
+  {
+    "osmId": "W/586535435",
+    "categorySlug": "shopping_center",
+    "nameEn": "Jamuna Future Park",
+    "addressEn": "Progoti Shoroni, Kuril, Dhaka Division",
+    "lat": 23.813498,
+    "lng": 90.424089,
+    "city": "Dhaka",
+    "state": "ঢাকা বিভাগ",
+    "nameBn": "যমুনা ফিউচার পার্ক"
+  }
+]

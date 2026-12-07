@@ -1,0 +1,6 @@
+{
+  "name": "MapZen",
+  "description": "Bilingual Google Maps Platform mapping application for Bangladesh with verified administrative boundaries, search, GPS navigation, satellite & terrain layers, offline regions, community contributions, and admin console.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

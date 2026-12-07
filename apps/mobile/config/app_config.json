@@ -1,0 +1,21 @@
+{
+  "appName": "MapZen",
+  "appNameBn": "ম্যাপজেন",
+  "packageName": "com.bangladeshmaps.app",
+  "mapProvider": "google_maps",
+  "googleMapsAttributionId": "gmp_mcp_codeassist_v1_aistudio",
+  "defaultLanguage": "bn",
+  "supportedLanguages": ["bn", "en"],
+  "defaultCamera": {
+    "lat": 23.685,
+    "lng": 90.3563,
+    "zoom": 6.7
+  },
+  "bangladeshBounds": {
+    "minLng": 87.95,
+    "minLat": 20.45,
+    "maxLng": 92.75,
+    "maxLat": 26.75
+  },
+  "apiBasePath": "/api/v1"
+}

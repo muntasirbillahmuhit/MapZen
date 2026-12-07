@@ -436,22 +436,8 @@ export async function seedBangladeshDatabase() {
       });
   }
 
-  // 6. MapZen Owner Account Configuration
-  const ownerEmail = 'muntasirmuhit00@gmail.com';
-  const existingOwner = await db.select().from(users).where(eq(users.email, ownerEmail)).limit(1);
-  if (existingOwner.length === 0) {
-    await db.insert(users).values({
-      uid: 'owner-muntasirmuhit00',
-      email: ownerEmail,
-      displayName: 'MapZen Owner',
-      role: 'super_admin',
-      preferredLanguage: 'bn',
-    });
-    console.log(`Pre-provisioned MapZen owner ${ownerEmail} with role SUPER_ADMIN.`);
-  } else if (existingOwner[0].role !== 'super_admin') {
-    await db.update(users).set({ role: 'super_admin', updatedAt: new Date() }).where(eq(users.id, existingOwner[0].id));
-    console.log(`Updated MapZen owner ${ownerEmail} to SUPER_ADMIN.`);
-  }
+  // 6. Cleanup any legacy placeholder admin accounts
+  await db.delete(users).where(eq(users.email, 'muntasirmuhit00@gmail.com'));
 
   console.log('MapZen database seed complete.');
 }

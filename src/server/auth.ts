@@ -5,8 +5,6 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { users } from '../db/schema.ts';
 
-export const DESIGNATED_OWNER_EMAIL = 'muntasirmuhit00@gmail.com';
-
 export interface AppUserRecord {
   id: number;
   uid: string;
@@ -24,14 +22,10 @@ export interface AuthRequest extends Request {
 
 function getConfiguredAdminEmails(): string[] {
   const raw = process.env.ADMIN_EMAILS || '';
-  const list = raw
+  return raw
     .split(',')
     .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  if (!list.includes(DESIGNATED_OWNER_EMAIL)) {
-    list.unshift(DESIGNATED_OWNER_EMAIL);
-  }
-  return list;
+    .filter((e) => Boolean(e) && e !== 'muntasirmuhit00@gmail.com');
 }
 
 export async function syncFirebaseUser(decoded: DecodedIdToken): Promise<AppUserRecord> {
@@ -39,7 +33,6 @@ export async function syncFirebaseUser(decoded: DecodedIdToken): Promise<AppUser
   const displayName = (decoded.name as string | undefined) || null;
   const photoUrl = (decoded.picture as string | undefined) || null;
 
-  const isOwner = email === DESIGNATED_OWNER_EMAIL;
   const configuredAdmins = getConfiguredAdminEmails();
   const isAdminConfigured = configuredAdmins.includes(email);
 
@@ -53,8 +46,8 @@ export async function syncFirebaseUser(decoded: DecodedIdToken): Promise<AppUser
   if (existing.length > 0) {
     const current = existing[0];
     let nextRole = current.role;
-    if (isOwner) {
-      nextRole = 'super_admin';
+    if (email === 'muntasirmuhit00@gmail.com') {
+      nextRole = 'user';
     } else if (isAdminConfigured && current.role !== 'admin' && current.role !== 'super_admin') {
       nextRole = 'admin';
     }
@@ -75,8 +68,8 @@ export async function syncFirebaseUser(decoded: DecodedIdToken): Promise<AppUser
     return updated;
   }
 
-  // Initial role assignment: owner gets super_admin; ADMIN_EMAILS gets admin; others get user
-  const initialRole = isOwner ? 'super_admin' : isAdminConfigured ? 'admin' : 'user';
+  // Initial role assignment: configured admins get admin, all others get standard user role
+  const initialRole = isAdminConfigured ? 'admin' : 'user';
 
   const [created] = await db
     .insert(users)

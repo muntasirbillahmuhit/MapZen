@@ -1,6 +1,6 @@
 # MapZen Mobile Client (`com.bangladeshmaps.app`)
 
-The Android and cross-platform mobile client shares the exact `/api/v1/*` backend API, Cloud SQL PostgreSQL/PostGIS geographic database, Firebase Authentication project (`model-pentameter-vcf5x`), and Google Maps Platform ecosystem used by the Web application.
+The mobile client shares the `/api/v1/*` backend API and Google Maps Platform ecosystem used by the Web application.
 
 ## Mobile Configuration
 - **Package Name**: `com.bangladeshmaps.app`

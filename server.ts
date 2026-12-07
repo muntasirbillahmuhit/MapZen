@@ -1,325 +1,143 @@
-import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq, ilike, sql } from 'drizzle-orm';
-import { db } from './src/db/index.ts';
-import {
-  auditLogs,
-  contributions,
-  districts,
-  divisions,
-  offlineRegions,
-  placeCategories,
-  places,
-  providerConfigurations,
-  reports,
-  reviews,
-  roads,
-  savedLocations,
-  searchHistory,
-  upazilas,
-  users,
-} from './src/db/schema.ts';
 import { optionalAuth, requireAdmin, requireAuth, type AuthRequest } from './src/server/auth.ts';
+import { getGoogleMapsApiKey, getPort } from './src/server/config.ts';
+import { dataStore } from './src/server/data-store.ts';
+import { isWithinBangladesh } from './src/server/geo-utils.ts';
+import { logger, requestLogger } from './src/server/logger.ts';
 import {
   autocompletePlacesGoogle,
   calculateRoute,
+  fetchGooglePlacePhoto,
   forwardGeocodeGoogle,
-  getActiveProviderConfigs,
-  getGoogleMapsKey,
   getGooglePlaceDetails,
   getLiveTrafficIncidents,
   getNearbyPlaces,
   getPublicMapConfig,
   reverseGeocode,
   searchBangladesh,
-} from './src/server/providers.ts';
-import { isWithinBangladesh } from './src/server/geo-utils.ts';
+} from './src/server/maps-service.ts';
+import {
+  apiRateLimiter,
+  errorHandler,
+  isValidPlaceId,
+  parseBoundedInt,
+  parseOptionalPositiveInt,
+  parseValidLatLng,
+  sanitizeText,
+  securityHeaders,
+} from './src/server/middleware.ts';
 
-const PORT = 3000;
+dataStore.ensureInitialized();
+
+const PORT = getPort();
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', true);
-app.use(express.json({ limit: '2mb' }));
-
-// Simple per-IP in-memory rate limiter for /api/v1/*
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-app.use('/api/v1', (req, res, next) => {
-  const key = req.ip || 'unknown';
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || now > bucket.resetAt) {
-    rateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
-    return next();
-  }
-  if (bucket.count > 240) {
-    return res.status(429).json({ error: 'Rate limit exceeded. Please try again shortly.' });
-  }
-  bucket.count++;
-  return next();
-});
+app.use(securityHeaders);
+app.use(express.json({ limit: '1mb' }));
+app.use(requestLogger);
+app.use('/api/v1', apiRateLimiter(240));
 
 // 1. Health & Map Configuration
-app.get('/api/v1/health', async (_req, res) => {
-  try {
-    const [{ divCount }] = await db.select({ divCount: sql<number>`count(*)::int` }).from(divisions);
-    const [{ distCount }] = await db.select({ distCount: sql<number>`count(*)::int` }).from(districts);
-    const [{ upzCount }] = await db.select({ upzCount: sql<number>`count(*)::int` }).from(upazilas);
-    res.json({
-      status: 'ok',
-      divisions: divCount,
-      districts: distCount,
-      upazilas: upzCount,
-    });
-  } catch (err) {
-    console.error('Health check failed:', err);
-    res.status(503).json({ status: 'degraded', error: 'Database unavailable' });
-  }
+app.get('/api/v1/health', (_req, res) => {
+  dataStore.ensureInitialized();
+  res.json({
+    status: 'ok',
+    divisions: dataStore.divisions.length,
+    districts: dataStore.districts.length,
+    upazilas: dataStore.upazilas.length,
+  });
 });
 
-app.get('/api/v1/map/config', async (_req, res) => {
-  try {
-    const config = await getPublicMapConfig();
-    res.json(config);
-  } catch (err) {
-    console.error('Map config failed:', err);
-    res.status(500).json({ error: 'Failed to load map configuration' });
-  }
+app.get('/api/v1/map/config', (_req, res) => {
+  res.json(getPublicMapConfig());
 });
 
 // 2. Authentication & Profile
-app.get('/api/v1/auth/me', requireAuth, async (req: AuthRequest, res) => {
+app.get('/api/v1/auth/me', requireAuth, (req: AuthRequest, res) => {
   res.json({ user: req.appUser });
 });
 
-app.patch('/api/v1/auth/me', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const preferredLanguage = req.body?.preferredLanguage === 'en' ? 'en' : 'bn';
-    const displayName =
-      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
-        ? req.body.displayName.trim().slice(0, 80)
-        : req.appUser!.displayName;
-
-    const [updated] = await db
-      .update(users)
-      .set({
-        preferredLanguage,
-        displayName,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.uid, req.appUser!.uid))
-      .returning();
-
-    res.json({ user: updated });
-  } catch (err) {
-    console.error('Update profile error:', err);
-    res.status(500).json({ error: 'Failed to update profile' });
-  }
+app.patch('/api/v1/auth/me', requireAuth, (req: AuthRequest, res) => {
+  const preferredLanguage = req.body?.preferredLanguage === 'en' ? 'en' : 'bn';
+  const rawName = sanitizeText(req.body?.displayName, 80);
+  const displayName = rawName || req.appUser!.displayName;
+  const updated = dataStore.updateUserProfile(req.appUser!.uid, {
+    preferredLanguage,
+    displayName,
+  });
+  res.json({ user: updated ?? req.appUser });
 });
 
-app.delete('/api/v1/auth/me', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    await db.delete(users).where(eq(users.uid, req.appUser!.uid));
-    res.json({ deleted: true });
-  } catch (err) {
-    console.error('Delete account error:', err);
-    res.status(500).json({ error: 'Failed to delete account' });
-  }
+app.delete('/api/v1/auth/me', requireAuth, (req: AuthRequest, res) => {
+  dataStore.deleteUserData(req.appUser!.uid);
+  res.json({ deleted: true });
 });
 
-// 3. Geography: Divisions, Districts, Upazilas, Highways, Categories
-app.get('/api/v1/geography/divisions', async (_req, res) => {
-  try {
-    const rows = await db
-      .select({
-        id: divisions.id,
-        code: divisions.code,
-        nameEn: divisions.nameEn,
-        nameBn: divisions.nameBn,
-        headquartersEn: divisions.headquartersEn,
-        headquartersBn: divisions.headquartersBn,
-        centerLat: divisions.centerLat,
-        centerLng: divisions.centerLng,
-        areaSqKm: divisions.areaSqKm,
-        bboxJson: divisions.bboxJson,
-      })
-      .from(divisions)
-      .orderBy(divisions.nameEn);
-    res.json({ divisions: rows });
-  } catch (err) {
-    console.error('Divisions query error:', err);
-    res.status(500).json({ error: 'Failed to load divisions' });
-  }
+// 3. Bangladesh Geography & Catalog
+app.get('/api/v1/geography/divisions', (_req, res) => {
+  dataStore.ensureInitialized();
+  res.json({
+    divisions: dataStore.divisions.map(({ geojson: _g, ...rest }) => rest),
+  });
 });
 
-app.get('/api/v1/geography/divisions/geojson', async (_req, res) => {
-  try {
-    const rows = await db.select().from(divisions);
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.json({
-      type: 'FeatureCollection',
-      features: rows.map((d) => ({
-        type: 'Feature',
-        id: d.id,
-        properties: {
-          id: d.id,
-          code: d.code,
-          nameEn: d.nameEn,
-          nameBn: d.nameBn,
-          headquartersEn: d.headquartersEn,
-          headquartersBn: d.headquartersBn,
-          centerLat: d.centerLat,
-          centerLng: d.centerLng,
-          areaSqKm: d.areaSqKm,
-          level: 'division',
-        },
-        geometry: d.geojson,
-      })),
-    });
-  } catch (err) {
-    console.error('Divisions GeoJSON error:', err);
-    res.status(500).json({ error: 'Failed to load division boundaries' });
-  }
+app.get('/api/v1/geography/divisions/geojson', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.json(dataStore.getDivisionsGeoJson());
 });
 
-app.get('/api/v1/geography/districts', async (req, res) => {
-  try {
-    const divisionId = req.query.divisionId ? Number(req.query.divisionId) : null;
-    const rows = await db
-      .select({
-        id: districts.id,
-        divisionId: districts.divisionId,
-        code: districts.code,
-        nameEn: districts.nameEn,
-        nameBn: districts.nameBn,
-        centerLat: districts.centerLat,
-        centerLng: districts.centerLng,
-        areaSqKm: districts.areaSqKm,
-        bboxJson: districts.bboxJson,
-      })
-      .from(districts)
-      .where(divisionId ? eq(districts.divisionId, divisionId) : sql`true`)
-      .orderBy(districts.nameEn);
-    res.json({ districts: rows });
-  } catch (err) {
-    console.error('Districts query error:', err);
-    res.status(500).json({ error: 'Failed to load districts' });
-  }
+app.get('/api/v1/geography/districts', (req, res) => {
+  dataStore.ensureInitialized();
+  const divisionId = parseOptionalPositiveInt(req.query.divisionId);
+  const filtered = divisionId
+    ? dataStore.districts.filter((d) => d.divisionId === divisionId)
+    : dataStore.districts;
+  res.json({
+    districts: filtered.map(({ geojson: _g, ...rest }) => rest),
+  });
 });
 
-app.get('/api/v1/geography/districts/geojson', async (_req, res) => {
-  try {
-    const rows = await db.select().from(districts);
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.json({
-      type: 'FeatureCollection',
-      features: rows.map((d) => ({
-        type: 'Feature',
-        id: d.id,
-        properties: {
-          id: d.id,
-          divisionId: d.divisionId,
-          code: d.code,
-          nameEn: d.nameEn,
-          nameBn: d.nameBn,
-          centerLat: d.centerLat,
-          centerLng: d.centerLng,
-          areaSqKm: d.areaSqKm,
-          level: 'district',
-        },
-        geometry: d.geojson,
-      })),
-    });
-  } catch (err) {
-    console.error('Districts GeoJSON error:', err);
-    res.status(500).json({ error: 'Failed to load district boundaries' });
-  }
+app.get('/api/v1/geography/districts/geojson', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.json(dataStore.getDistrictsGeoJson());
 });
 
-app.get('/api/v1/geography/upazilas', async (req, res) => {
-  try {
-    const districtId = req.query.districtId ? Number(req.query.districtId) : null;
-    const rows = await db
-      .select({
-        id: upazilas.id,
-        divisionId: upazilas.divisionId,
-        districtId: upazilas.districtId,
-        code: upazilas.code,
-        nameEn: upazilas.nameEn,
-        nameBn: upazilas.nameBn,
-        type: upazilas.type,
-        centerLat: upazilas.centerLat,
-        centerLng: upazilas.centerLng,
-      })
-      .from(upazilas)
-      .where(districtId ? eq(upazilas.districtId, districtId) : sql`true`)
-      .orderBy(upazilas.nameEn);
-    res.json({ upazilas: rows });
-  } catch (err) {
-    console.error('Upazilas query error:', err);
-    res.status(500).json({ error: 'Failed to load upazilas' });
-  }
+app.get('/api/v1/geography/upazilas', (req, res) => {
+  dataStore.ensureInitialized();
+  const districtId = parseOptionalPositiveInt(req.query.districtId);
+  const filtered = districtId
+    ? dataStore.upazilas.filter((u) => u.districtId === districtId)
+    : dataStore.upazilas;
+  res.json({
+    upazilas: filtered.map(({ geojson: _g, bboxJson: _b, ...rest }) => rest),
+  });
 });
 
-app.get('/api/v1/geography/upazilas/geojson', async (req, res) => {
-  try {
-    const districtId = req.query.districtId ? Number(req.query.districtId) : null;
-    const rows = await db
-      .select()
-      .from(upazilas)
-      .where(districtId ? eq(upazilas.districtId, districtId) : sql`true`);
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.json({
-      type: 'FeatureCollection',
-      features: rows.map((u) => ({
-        type: 'Feature',
-        id: u.id,
-        properties: {
-          id: u.id,
-          districtId: u.districtId,
-          divisionId: u.divisionId,
-          code: u.code,
-          nameEn: u.nameEn,
-          nameBn: u.nameBn,
-          type: u.type,
-          centerLat: u.centerLat,
-          centerLng: u.centerLng,
-          level: 'upazila',
-        },
-        geometry: u.geojson,
-      })),
-    });
-  } catch (err) {
-    console.error('Upazilas GeoJSON error:', err);
-    res.status(500).json({ error: 'Failed to load upazila boundaries' });
-  }
+app.get('/api/v1/geography/upazilas/geojson', (req, res) => {
+  const districtId = parseOptionalPositiveInt(req.query.districtId);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.json(dataStore.getUpazilasGeoJson(districtId));
 });
 
-app.get('/api/v1/geography/categories', async (_req, res) => {
-  try {
-    const rows = await db.select().from(placeCategories).orderBy(placeCategories.id);
-    res.json({ categories: rows });
-  } catch (err) {
-    console.error('Categories query error:', err);
-    res.status(500).json({ error: 'Failed to load categories' });
-  }
+app.get('/api/v1/geography/categories', (_req, res) => {
+  dataStore.ensureInitialized();
+  res.json({ categories: dataStore.categories });
 });
 
-app.get('/api/v1/geography/highways', async (_req, res) => {
-  try {
-    const rows = await db.select().from(roads).orderBy(roads.code);
-    res.json({ highways: rows });
-  } catch (err) {
-    console.error('Highways query error:', err);
-    res.status(500).json({ error: 'Failed to load highways' });
-  }
+app.get('/api/v1/geography/highways', (_req, res) => {
+  dataStore.ensureInitialized();
+  res.json({ highways: dataStore.highways });
 });
 
-// 4. Search, Geocoding & Nearby Places
+// 4. Search, Geocoding & Places (Google Maps Platform)
 app.get('/api/v1/search', optionalAuth, async (req: AuthRequest, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const q = sanitizeText(req.query.q, 140);
   const lang = req.query.lang === 'bn' ? 'bn' : 'en';
-  const limit = Math.min(Number(req.query.limit) || 12, 25);
+  const limit = parseBoundedInt(req.query.limit, 12, 1, 25);
 
   if (!q) return res.json({ results: [], providersUsed: [] });
 
@@ -328,7 +146,7 @@ app.get('/api/v1/search', optionalAuth, async (req: AuthRequest, res) => {
 
     if (req.appUser && q.length >= 2 && req.query.record === '1') {
       const top = data.results[0];
-      await db.insert(searchHistory).values({
+      dataStore.addSearchHistory({
         userUid: req.appUser.uid,
         query: q.slice(0, 120),
         language: lang,
@@ -338,15 +156,15 @@ app.get('/api/v1/search', optionalAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    res.json(data);
+    return res.json(data);
   } catch (err) {
-    console.error('Search error:', err);
-    res.status(500).json({ error: 'Search service failed' });
+    logger.error('Search error', { message: (err as Error).message });
+    return res.status(500).json({ error: 'Search service failed' });
   }
 });
 
 app.get('/api/v1/geocode/forward', async (req, res) => {
-  const address = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+  const address = sanitizeText(req.query.address, 200);
   const lang = req.query.lang === 'bn' ? 'bn' : 'en';
 
   if (!address) {
@@ -354,37 +172,37 @@ app.get('/api/v1/geocode/forward', async (req, res) => {
   }
   try {
     const data = await forwardGeocodeGoogle(address, lang);
-    res.json(data);
+    return res.json(data);
   } catch (err) {
-    console.error('Forward geocode error:', err);
-    res.status(500).json({ error: 'Forward geocoding failed' });
+    logger.error('Forward geocode error', { message: (err as Error).message });
+    return res.status(500).json({ error: 'Forward geocoding failed' });
   }
 });
 
 app.get('/api/v1/geocode/reverse', async (req, res) => {
-  const lat = Number(req.query.lat);
-  const lng = Number(req.query.lng);
+  const coords = parseValidLatLng(req.query.lat, req.query.lng);
   const lang = req.query.lang === 'bn' ? 'bn' : 'en';
 
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+  if (!coords) {
     return res.status(400).json({ error: 'Valid lat and lng parameters are required' });
   }
   try {
-    const data = await reverseGeocode(lat, lng, lang);
-    res.json(data);
+    const data = await reverseGeocode(coords.lat, coords.lng, lang);
+    return res.json(data);
   } catch (err) {
-    console.error('Reverse geocode error:', err);
-    res.status(500).json({ error: 'Reverse geocoding failed' });
+    logger.error('Reverse geocode error', { message: (err as Error).message });
+    return res.status(500).json({ error: 'Reverse geocoding failed' });
   }
 });
 
 app.get('/api/v1/places/autocomplete', async (req, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const q = sanitizeText(req.query.q, 140);
   const lang = req.query.lang === 'bn' ? 'bn' : 'en';
-  const sessionToken =
-    typeof req.query.sessionToken === 'string' ? req.query.sessionToken.trim() : undefined;
-  const lat = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
-  const lng = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
+  const sessionToken = sanitizeText(req.query.sessionToken, 128) || undefined;
+  const coords =
+    req.query.lat !== undefined && req.query.lng !== undefined
+      ? parseValidLatLng(req.query.lat, req.query.lng)
+      : null;
 
   if (q.length < 2) {
     return res.json({ suggestions: [], quotaExceeded: false });
@@ -395,61 +213,81 @@ app.get('/api/v1/places/autocomplete', async (req, res) => {
       input: q,
       lang,
       sessionToken,
-      lat: Number.isFinite(lat) ? lat : undefined,
-      lng: Number.isFinite(lng) ? lng : undefined,
+      lat: coords?.lat,
+      lng: coords?.lng,
     });
-    res.json(data);
+    return res.json(data);
   } catch (err) {
-    console.error('Places autocomplete error:', err);
-    res.status(500).json({ error: 'Places autocomplete failed' });
+    logger.error('Places autocomplete error', { message: (err as Error).message });
+    return res.status(500).json({ error: 'Places autocomplete failed' });
   }
 });
 
 app.get('/api/v1/places/details/:placeId', async (req, res) => {
-  const placeId = req.params.placeId?.trim();
+  const placeId = sanitizeText(req.params.placeId, 200);
   const lang = req.query.lang === 'bn' ? 'bn' : 'en';
-  const sessionToken =
-    typeof req.query.sessionToken === 'string' ? req.query.sessionToken.trim() : undefined;
+  const sessionToken = sanitizeText(req.query.sessionToken, 128) || undefined;
 
-  if (!placeId) {
+  if (!placeId || !isValidPlaceId(placeId)) {
     return res.status(400).json({ error: 'Valid placeId is required' });
   }
 
   try {
     const data = await getGooglePlaceDetails(placeId, lang, sessionToken);
-    res.json(data);
+    return res.json(data);
   } catch (err) {
-    console.error('Place details error:', err);
-    res.status(500).json({ error: 'Failed to load place details' });
+    logger.error('Place details error', { message: (err as Error).message });
+    return res.status(500).json({ error: 'Failed to load place details' });
+  }
+});
+
+app.get('/api/v1/places/photo', async (req, res) => {
+  const name = sanitizeText(req.query.name, 260);
+  const maxWidthPx = parseBoundedInt(req.query.maxWidthPx, 900, 120, 1600);
+  if (!/^places\/[A-Za-z0-9_-]+\/photos\/[A-Za-z0-9_-]+$/.test(name)) {
+    return res.status(400).json({ error: 'Valid photo resource name is required' });
+  }
+  try {
+    const photo = await fetchGooglePlacePhoto(name, maxWidthPx);
+    if (!photo) {
+      return res.status(404).json({ error: 'Place photo unavailable' });
+    }
+    res.setHeader('Content-Type', photo.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(photo.buffer);
+  } catch (err) {
+    logger.error('Place photo proxy error', { message: (err as Error).message });
+    return res.status(502).json({ error: 'Failed to fetch place photo' });
   }
 });
 
 app.get('/api/v1/places/nearby', async (req, res) => {
-  const lat = Number(req.query.lat) || 23.8103;
-  const lng = Number(req.query.lng) || 90.4125;
-  const category = typeof req.query.category === 'string' ? req.query.category : 'all';
-  const radiusKm = Math.min(Number(req.query.radiusKm) || 25, 100);
+  const coords = parseValidLatLng(req.query.lat ?? 23.8103, req.query.lng ?? 90.4125);
+  if (!coords) {
+    return res.status(400).json({ error: 'Valid lat and lng coordinates are required' });
+  }
+  const category = sanitizeText(req.query.category, 50) || 'all';
+  const radiusKm = parseBoundedInt(req.query.radiusKm, 25, 1, 120);
   const lang = req.query.lang === 'bn' ? 'bn' : 'en';
 
   try {
-    const data = await getNearbyPlaces(lat, lng, category, radiusKm, lang);
-    res.json(data);
+    const data = await getNearbyPlaces(coords.lat, coords.lng, category, radiusKm, lang);
+    return res.json(data);
   } catch (err) {
-    console.error('Nearby places error:', err);
-    res.status(500).json({ error: 'Failed to load nearby places' });
+    logger.error('Nearby places error', { message: (err as Error).message });
+    return res.status(500).json({ error: 'Failed to load nearby places' });
   }
 });
 
-// 5. Routing & Live Traffic
+// 5. Routing & Live Traffic (Google Routes API & Google TrafficLayer)
 app.post('/api/v1/route', async (req, res) => {
   try {
     const rawWaypoints = Array.isArray(req.body?.waypoints) ? req.body.waypoints : [];
     const waypoints = rawWaypoints
-      .map((w: { lat?: unknown; lng?: unknown }) => ({
-        lat: Number(w?.lat),
-        lng: Number(w?.lng),
-      }))
-      .filter((w: { lat: number; lng: number }) => Number.isFinite(w.lat) && Number.isFinite(w.lng));
+      .map((w: { lat?: unknown; lng?: unknown }) => parseValidLatLng(w?.lat, w?.lng))
+      .filter((w: { lat: number; lng: number } | null): w is { lat: number; lng: number } =>
+        Boolean(w)
+      );
 
     if (waypoints.length < 2 || waypoints.length > 8) {
       return res.status(400).json({ error: 'Provide between 2 and 8 valid waypoints' });
@@ -466,588 +304,338 @@ app.post('/api/v1/route', async (req, res) => {
       alternatives: req.body?.alternatives !== false,
       lang,
     });
-    res.json(routeResult);
+    return res.json(routeResult);
   } catch (err) {
-    console.error('Routing error:', err);
-    res.status(503).json({
+    logger.error('Routing error', { message: (err as Error).message });
+    return res.status(503).json({
       error: (err as Error).message || 'Routing provider is currently unavailable',
     });
   }
 });
 
-app.get('/api/v1/traffic', async (req, res) => {
-  const minLng = Number(req.query.minLng) || 90.28;
-  const minLat = Number(req.query.minLat) || 23.66;
-  const maxLng = Number(req.query.maxLng) || 90.52;
-  const maxLat = Number(req.query.maxLat) || 23.92;
-  try {
-    const data = await getLiveTrafficIncidents({ minLng, minLat, maxLng, maxLat });
-    res.json(data);
-  } catch (err) {
-    console.error('Traffic check error:', err);
-    res.status(500).json({ error: 'Failed to check live traffic' });
-  }
+app.get('/api/v1/traffic', (_req, res) => {
+  res.json(getLiveTrafficIncidents());
 });
 
 // 6. User Saved Places, Search History, Reviews, Contributions, Reports
-app.get('/api/v1/saved', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const rows = await db
-      .select()
-      .from(savedLocations)
-      .where(eq(savedLocations.userUid, req.appUser!.uid))
-      .orderBy(desc(savedLocations.createdAt));
-    res.json({ saved: rows });
-  } catch (err) {
-    console.error('Get saved error:', err);
-    res.status(500).json({ error: 'Failed to load saved locations' });
-  }
+app.get('/api/v1/saved', requireAuth, (req: AuthRequest, res) => {
+  res.json({ saved: dataStore.getSavedLocations(req.appUser!.uid) });
 });
 
-app.post('/api/v1/saved', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const lat = Number(req.body?.lat);
-    const lng = Number(req.body?.lng);
-    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
-    if (!title || !Number.isFinite(lat) || !Number.isFinite(lng)) {
-      return res.status(400).json({ error: 'Title and valid coordinates are required' });
-    }
-    const [created] = await db
-      .insert(savedLocations)
-      .values({
-        userUid: req.appUser!.uid,
-        listName:
-          typeof req.body?.listName === 'string' && req.body.listName.trim()
-            ? req.body.listName.trim().slice(0, 50)
-            : 'Favorites',
-        title: title.slice(0, 140),
-        nameBn: typeof req.body?.nameBn === 'string' ? req.body.nameBn.slice(0, 140) : null,
-        category: typeof req.body?.category === 'string' ? req.body.category.slice(0, 40) : 'place',
-        address: typeof req.body?.address === 'string' ? req.body.address.slice(0, 240) : null,
-        lat,
-        lng,
-        notes: typeof req.body?.notes === 'string' ? req.body.notes.slice(0, 400) : null,
-      })
-      .returning();
-    res.status(201).json({ item: created });
-  } catch (err) {
-    console.error('Save location error:', err);
-    res.status(500).json({ error: 'Failed to save location' });
+app.post('/api/v1/saved', requireAuth, (req: AuthRequest, res) => {
+  const coords = parseValidLatLng(req.body?.lat, req.body?.lng);
+  const title = sanitizeText(req.body?.title, 140);
+  if (!title || !coords) {
+    return res.status(400).json({ error: 'Title and valid coordinates are required' });
   }
+  const created = dataStore.addSavedLocation({
+    userUid: req.appUser!.uid,
+    listName: sanitizeText(req.body?.listName, 50) || 'Favorites',
+    title,
+    nameBn: sanitizeText(req.body?.nameBn, 140) || null,
+    category: sanitizeText(req.body?.category, 40) || 'place',
+    address: sanitizeText(req.body?.address, 240) || null,
+    lat: coords.lat,
+    lng: coords.lng,
+    notes: sanitizeText(req.body?.notes, 400) || null,
+  });
+  return res.status(201).json({ item: created });
 });
 
-app.delete('/api/v1/saved/:id', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid ID' });
-    await db
-      .delete(savedLocations)
-      .where(and(eq(savedLocations.id, id), eq(savedLocations.userUid, req.appUser!.uid)));
-    res.json({ deleted: true });
-  } catch (err) {
-    console.error('Delete saved error:', err);
-    res.status(500).json({ error: 'Failed to remove saved location' });
-  }
+app.delete('/api/v1/saved/:id', requireAuth, (req: AuthRequest, res) => {
+  const id = parseOptionalPositiveInt(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid ID' });
+  dataStore.deleteSavedLocation(id, req.appUser!.uid);
+  return res.json({ deleted: true });
 });
 
-app.get('/api/v1/history', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const rows = await db
-      .select()
-      .from(searchHistory)
-      .where(eq(searchHistory.userUid, req.appUser!.uid))
-      .orderBy(desc(searchHistory.createdAt))
-      .limit(20);
-    res.json({ history: rows });
-  } catch (err) {
-    console.error('Search history error:', err);
-    res.status(500).json({ error: 'Failed to load search history' });
-  }
+app.get('/api/v1/history', requireAuth, (req: AuthRequest, res) => {
+  res.json({ history: dataStore.getSearchHistory(req.appUser!.uid, 20) });
 });
 
-app.delete('/api/v1/history', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    await db.delete(searchHistory).where(eq(searchHistory.userUid, req.appUser!.uid));
-    res.json({ cleared: true });
-  } catch (err) {
-    console.error('Clear history error:', err);
-    res.status(500).json({ error: 'Failed to clear search history' });
-  }
+app.delete('/api/v1/history', requireAuth, (req: AuthRequest, res) => {
+  dataStore.clearSearchHistory(req.appUser!.uid);
+  res.json({ cleared: true });
 });
 
-app.get('/api/v1/reviews', async (req, res) => {
-  try {
-    const placeKey = typeof req.query.placeKey === 'string' ? req.query.placeKey.trim() : '';
-    const rows = placeKey
-      ? await db
-          .select()
-          .from(reviews)
-          .where(eq(reviews.placeKey, placeKey))
-          .orderBy(desc(reviews.createdAt))
-          .limit(30)
-      : await db.select().from(reviews).orderBy(desc(reviews.createdAt)).limit(30);
-    res.json({ reviews: rows });
-  } catch (err) {
-    console.error('Get reviews error:', err);
-    res.status(500).json({ error: 'Failed to load reviews' });
-  }
+app.get('/api/v1/reviews', (req, res) => {
+  const placeKey = sanitizeText(req.query.placeKey, 120) || undefined;
+  res.json({ reviews: dataStore.getReviews(placeKey, 30) });
 });
 
-app.post('/api/v1/reviews', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const placeKey = typeof req.body?.placeKey === 'string' ? req.body.placeKey.trim() : '';
-    const placeName = typeof req.body?.placeName === 'string' ? req.body.placeName.trim() : '';
-    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim() : '';
-    const rating = Number(req.body?.rating);
+app.post('/api/v1/reviews', requireAuth, (req: AuthRequest, res) => {
+  const placeKey = sanitizeText(req.body?.placeKey, 120);
+  const placeName = sanitizeText(req.body?.placeName, 160);
+  const comment = sanitizeText(req.body?.comment, 800);
+  const rating = Number(req.body?.rating);
 
-    if (!placeKey || !placeName || !comment || !Number.isInteger(rating) || rating < 1 || rating > 5) {
-      return res.status(400).json({ error: 'Place, rating (1-5), and comment are required' });
-    }
-    const [created] = await db
-      .insert(reviews)
-      .values({
-        placeKey: placeKey.slice(0, 120),
-        placeName: placeName.slice(0, 160),
-        userUid: req.appUser!.uid,
-        userName: req.appUser!.displayName || req.appUser!.email.split('@')[0],
-        rating,
-        comment: comment.slice(0, 800),
-      })
-      .returning();
-    res.status(201).json({ review: created });
-  } catch (err) {
-    console.error('Post review error:', err);
-    res.status(500).json({ error: 'Failed to submit review' });
+  if (!placeKey || !placeName || !comment || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return res.status(400).json({ error: 'Place, rating (1-5), and comment are required' });
   }
+  const created = dataStore.addReview({
+    placeKey,
+    placeName,
+    userUid: req.appUser!.uid,
+    userName: req.appUser!.displayName || req.appUser!.email.split('@')[0] || 'User',
+    rating,
+    comment,
+  });
+  return res.status(201).json({ review: created });
 });
 
-app.get('/api/v1/contributions', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const rows = await db
-      .select()
-      .from(contributions)
-      .where(eq(contributions.userUid, req.appUser!.uid))
-      .orderBy(desc(contributions.createdAt))
-      .limit(50);
-    res.json({ contributions: rows });
-  } catch (err) {
-    console.error('Get contributions error:', err);
-    res.status(500).json({ error: 'Failed to load contributions' });
-  }
+app.get('/api/v1/contributions', requireAuth, (req: AuthRequest, res) => {
+  res.json({ contributions: dataStore.getUserContributions(req.appUser!.uid, 50) });
 });
 
-app.post('/api/v1/contributions', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const lat = Number(req.body?.lat);
-    const lng = Number(req.body?.lng);
-    const titleEn = typeof req.body?.titleEn === 'string' ? req.body.titleEn.trim() : '';
-    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
-    const type = typeof req.body?.type === 'string' ? req.body.type : 'new_place';
+app.post('/api/v1/contributions', requireAuth, (req: AuthRequest, res) => {
+  const coords = parseValidLatLng(req.body?.lat, req.body?.lng);
+  const titleEn = sanitizeText(req.body?.titleEn, 160);
+  const description = sanitizeText(req.body?.description, 1000);
+  const allowedTypes = new Set(['new_place', 'missing_road', 'correction', 'closed_business']);
+  const rawType = sanitizeText(req.body?.type, 40);
+  const type = allowedTypes.has(rawType) ? rawType : 'new_place';
 
-    if (!titleEn || !description || !isWithinBangladesh(lat, lng)) {
-      return res.status(400).json({
-        error: 'Valid title, description, and coordinates within Bangladesh are required',
-      });
-    }
-
-    const [created] = await db
-      .insert(contributions)
-      .values({
-        userUid: req.appUser!.uid,
-        type,
-        titleEn: titleEn.slice(0, 160),
-        titleBn: typeof req.body?.titleBn === 'string' ? req.body.titleBn.trim().slice(0, 160) : null,
-        category: typeof req.body?.category === 'string' ? req.body.category.slice(0, 50) : 'landmark',
-        description: description.slice(0, 1000),
-        address: typeof req.body?.address === 'string' ? req.body.address.slice(0, 240) : null,
-        lat,
-        lng,
-        status: 'pending', // Always moderated before publishing
-      })
-      .returning();
-
-    res.status(201).json({ contribution: created });
-  } catch (err) {
-    console.error('Create contribution error:', err);
-    res.status(500).json({ error: 'Failed to submit contribution' });
+  if (!titleEn || !description || !coords || !isWithinBangladesh(coords.lat, coords.lng)) {
+    return res.status(400).json({
+      error: 'Valid title, description, and coordinates within Bangladesh are required',
+    });
   }
+
+  const created = dataStore.addContribution({
+    userUid: req.appUser!.uid,
+    type,
+    titleEn,
+    titleBn: sanitizeText(req.body?.titleBn, 160) || null,
+    category: sanitizeText(req.body?.category, 50) || 'landmark',
+    description,
+    address: sanitizeText(req.body?.address, 240) || null,
+    lat: coords.lat,
+    lng: coords.lng,
+  });
+
+  return res.status(201).json({ contribution: created });
 });
 
-app.post('/api/v1/reports', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
-    const targetType = typeof req.body?.targetType === 'string' ? req.body.targetType : 'place';
-    const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId : 'general';
-    if (!reason) return res.status(400).json({ error: 'Report reason is required' });
+app.post('/api/v1/reports', requireAuth, (req: AuthRequest, res) => {
+  const reason = sanitizeText(req.body?.reason, 160);
+  const targetType = sanitizeText(req.body?.targetType, 40) || 'place';
+  const targetId = sanitizeText(req.body?.targetId, 120) || 'general';
+  if (!reason) return res.status(400).json({ error: 'Report reason is required' });
 
-    const [created] = await db
-      .insert(reports)
-      .values({
-        userUid: req.appUser!.uid,
-        targetType: targetType.slice(0, 40),
-        targetId: targetId.slice(0, 120),
-        reason: reason.slice(0, 160),
-        details: typeof req.body?.details === 'string' ? req.body.details.slice(0, 1000) : null,
-        lat: Number.isFinite(Number(req.body?.lat)) ? Number(req.body.lat) : null,
-        lng: Number.isFinite(Number(req.body?.lng)) ? Number(req.body.lng) : null,
-      })
-      .returning();
+  const coords =
+    req.body?.lat !== undefined && req.body?.lng !== undefined
+      ? parseValidLatLng(req.body.lat, req.body.lng)
+      : null;
 
-    res.status(201).json({ report: created });
-  } catch (err) {
-    console.error('Create report error:', err);
-    res.status(500).json({ error: 'Failed to submit report' });
-  }
+  const created = dataStore.addReport({
+    userUid: req.appUser!.uid,
+    targetType,
+    targetId,
+    reason,
+    details: sanitizeText(req.body?.details, 1000) || null,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+  });
+
+  return res.status(201).json({ report: created });
 });
 
 // 7. Offline Regions Metadata
-app.get('/api/v1/offline/regions', async (_req, res) => {
-  try {
-    const rows = await db.select().from(offlineRegions).orderBy(offlineRegions.id);
-    res.json({ regions: rows });
-  } catch (err) {
-    console.error('Offline regions error:', err);
-    res.status(500).json({ error: 'Failed to load offline regions' });
-  }
+app.get('/api/v1/offline/regions', (_req, res) => {
+  dataStore.ensureInitialized();
+  res.json({ regions: dataStore.offlineRegions });
 });
 
 // 8. Admin Console APIs (Protected by requireAuth + requireAdmin)
-app.get('/api/v1/admin/overview', requireAuth, requireAdmin, async (_req: AuthRequest, res) => {
-  try {
-    const [
-      [{ userCount }],
-      [{ placeCount }],
-      [{ divisionCount }],
-      [{ districtCount }],
-      [{ upazilaCount }],
-      [{ pendingContributions }],
-      [{ openReports }],
-      providers,
-    ] = await Promise.all([
-      db.select({ userCount: sql<number>`count(*)::int` }).from(users),
-      db.select({ placeCount: sql<number>`count(*)::int` }).from(places),
-      db.select({ divisionCount: sql<number>`count(*)::int` }).from(divisions),
-      db.select({ districtCount: sql<number>`count(*)::int` }).from(districts),
-      db.select({ upazilaCount: sql<number>`count(*)::int` }).from(upazilas),
-      db
-        .select({ pendingContributions: sql<number>`count(*)::int` })
-        .from(contributions)
-        .where(eq(contributions.status, 'pending')),
-      db
-        .select({ openReports: sql<number>`count(*)::int` })
-        .from(reports)
-        .where(eq(reports.status, 'open')),
-      getActiveProviderConfigs(),
-    ]);
-
-    res.json({
-      stats: {
-        users: userCount,
-        places: placeCount,
-        divisions: divisionCount,
-        districts: districtCount,
-        upazilas: upazilaCount,
-        pendingContributions,
-        openReports,
-      },
-      providers,
-    });
-  } catch (err) {
-    console.error('Admin overview error:', err);
-    res.status(500).json({ error: 'Failed to load admin overview' });
-  }
+app.get('/api/v1/admin/overview', requireAuth, requireAdmin, (_req: AuthRequest, res) => {
+  dataStore.ensureInitialized();
+  const contributions = dataStore.getAllContributions(2000);
+  const reports = dataStore.getAllReports(2000);
+  res.json({
+    stats: {
+      users: dataStore.getUsers().length,
+      places: dataStore.getPlaces().length,
+      divisions: dataStore.divisions.length,
+      districts: dataStore.districts.length,
+      upazilas: dataStore.upazilas.length,
+      pendingContributions: contributions.filter((c) => c.status === 'pending').length,
+      openReports: reports.filter((r) => r.status === 'open').length,
+    },
+    providers: dataStore.getProviders(),
+  });
 });
 
-app.get('/api/v1/admin/users', requireAuth, requireAdmin, async (_req, res) => {
-  try {
-    const rows = await db.select().from(users).orderBy(desc(users.createdAt)).limit(100);
-    res.json({ users: rows });
-  } catch (err) {
-    console.error('Admin users error:', err);
-    res.status(500).json({ error: 'Failed to load users' });
-  }
+app.get('/api/v1/admin/users', requireAuth, requireAdmin, (_req, res) => {
+  res.json({ users: dataStore.getUsers().slice(0, 100) });
 });
 
-app.patch('/api/v1/admin/users/:uid/role', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
-    const callerRole = req.appUser!.role;
-    if (callerRole !== 'super_admin' && callerRole !== 'admin') {
-      return res.status(403).json({ error: 'Administrative privileges required' });
-    }
-    const targetUid = req.params.uid;
-    const role = req.body?.role;
-    if (role !== 'user' && role !== 'moderator' && role !== 'admin' && role !== 'super_admin') {
-      return res.status(400).json({ error: 'Invalid role' });
-    }
-
-    const [targetUser] = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
-    if (!targetUser) {
-      return res.status(404).json({ error: 'Target user not found' });
-    }
-
-    // Protection: only super_admin can modify another super_admin or promote someone to super_admin/admin
-    if (targetUser.role === 'super_admin' && callerRole !== 'super_admin') {
-      return res.status(403).json({ error: 'Cannot modify Super Administrator account' });
-    }
-    if ((role === 'super_admin' || role === 'admin') && callerRole !== 'super_admin') {
-      return res.status(403).json({ error: 'Only Super Administrator can assign administrator roles' });
-    }
-
-    const [updated] = await db
-      .update(users)
-      .set({ role, updatedAt: new Date() })
-      .where(eq(users.uid, targetUid))
-      .returning();
-
-    await db.insert(auditLogs).values({
-      actorUid: req.appUser!.uid,
-      action: 'update_user_role',
-      targetType: 'user',
-      targetId: targetUid,
-      detailsJson: { previousRole: targetUser.role, newRole: role },
-    });
-
-    res.json({ user: updated });
-  } catch (err) {
-    console.error('Update role error:', err);
-    res.status(500).json({ error: 'Failed to update user role' });
+app.patch('/api/v1/admin/users/:uid/role', requireAuth, requireAdmin, (req: AuthRequest, res) => {
+  const callerRole = req.appUser!.role;
+  if (callerRole !== 'super_admin' && callerRole !== 'admin') {
+    return res.status(403).json({ error: 'Administrative privileges required' });
   }
+  const targetUid = sanitizeText(req.params.uid, 128);
+  const role = req.body?.role;
+  if (role !== 'user' && role !== 'moderator' && role !== 'admin' && role !== 'super_admin') {
+    return res.status(400).json({ error: 'Invalid role' });
+  }
+
+  const targetUser = dataStore.getUsers().find((u) => u.uid === targetUid);
+  if (!targetUser) {
+    return res.status(404).json({ error: 'Target user not found' });
+  }
+
+  if (targetUser.role === 'super_admin' && callerRole !== 'super_admin') {
+    return res.status(403).json({ error: 'Cannot modify Super Administrator account' });
+  }
+  if ((role === 'super_admin' || role === 'admin') && callerRole !== 'super_admin') {
+    return res.status(403).json({ error: 'Only Super Administrator can assign administrator roles' });
+  }
+
+  const previousRole = targetUser.role;
+  const updated = dataStore.updateUserRole(targetUid, role);
+  dataStore.addAuditLog(req.appUser!.uid, 'update_user_role', 'user', targetUid, {
+    previousRole,
+    newRole: role,
+  });
+
+  return res.json({ user: updated });
 });
 
-app.get('/api/v1/admin/places', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const rows = await db
-      .select()
-      .from(places)
-      .where(q ? ilike(places.nameEn, `%${q}%`) : sql`true`)
-      .orderBy(desc(places.createdAt))
-      .limit(100);
-    res.json({ places: rows });
-  } catch (err) {
-    console.error('Admin places error:', err);
-    res.status(500).json({ error: 'Failed to load places' });
-  }
+app.get('/api/v1/admin/places', requireAuth, requireAdmin, (req, res) => {
+  const q = sanitizeText(req.query.q, 100).toLowerCase();
+  const list = dataStore.getPlaces();
+  const filtered = q ? list.filter((p) => p.nameEn.toLowerCase().includes(q)) : list;
+  res.json({ places: filtered.slice(0, 100) });
 });
 
-app.post('/api/v1/admin/places', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
-    const lat = Number(req.body?.lat);
-    const lng = Number(req.body?.lng);
-    const nameEn = typeof req.body?.nameEn === 'string' ? req.body.nameEn.trim() : '';
-    const categorySlug = typeof req.body?.categorySlug === 'string' ? req.body.categorySlug.trim() : 'landmark';
+app.post('/api/v1/admin/places', requireAuth, requireAdmin, (req: AuthRequest, res) => {
+  const coords = parseValidLatLng(req.body?.lat, req.body?.lng);
+  const nameEn = sanitizeText(req.body?.nameEn, 160);
+  const categorySlug = sanitizeText(req.body?.categorySlug, 50) || 'landmark';
 
-    if (!nameEn || !isWithinBangladesh(lat, lng)) {
-      return res.status(400).json({ error: 'Valid name and Bangladesh coordinates required' });
-    }
-
-    const [created] = await db
-      .insert(places)
-      .values({
-        nameEn,
-        nameBn: typeof req.body?.nameBn === 'string' ? req.body.nameBn.trim() : null,
-        categorySlug,
-        addressEn: typeof req.body?.addressEn === 'string' ? req.body.addressEn.trim() : 'Bangladesh',
-        lat,
-        lng,
-        phone: typeof req.body?.phone === 'string' ? req.body.phone.trim() : null,
-        openingHours: typeof req.body?.openingHours === 'string' ? req.body.openingHours.trim() : null,
-        verified: true,
-        source: 'admin',
-      })
-      .returning();
-
-    await db.insert(auditLogs).values({
-      actorUid: req.appUser!.uid,
-      action: 'create_place',
-      targetType: 'place',
-      targetId: String(created.id),
-      detailsJson: { nameEn, lat, lng },
-    });
-
-    res.status(201).json({ place: created });
-  } catch (err) {
-    console.error('Admin create place error:', err);
-    res.status(500).json({ error: 'Failed to create place' });
+  if (!nameEn || !coords || !isWithinBangladesh(coords.lat, coords.lng)) {
+    return res.status(400).json({ error: 'Valid name and Bangladesh coordinates required' });
   }
+
+  const created = dataStore.addPlace({
+    nameEn,
+    nameBn: sanitizeText(req.body?.nameBn, 160) || null,
+    categorySlug,
+    addressEn: sanitizeText(req.body?.addressEn, 240) || 'Bangladesh',
+    lat: coords.lat,
+    lng: coords.lng,
+    phone: sanitizeText(req.body?.phone, 40) || null,
+    openingHours: sanitizeText(req.body?.openingHours, 160) || null,
+    source: 'admin',
+  });
+
+  dataStore.addAuditLog(req.appUser!.uid, 'create_place', 'place', String(created.id), {
+    nameEn,
+    lat: coords.lat,
+    lng: coords.lng,
+  });
+
+  return res.status(201).json({ place: created });
 });
 
-app.delete('/api/v1/admin/places/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid place ID' });
-    await db.delete(places).where(eq(places.id, id));
-    await db.insert(auditLogs).values({
-      actorUid: req.appUser!.uid,
-      action: 'delete_place',
-      targetType: 'place',
-      targetId: String(id),
-    });
-    res.json({ deleted: true });
-  } catch (err) {
-    console.error('Admin delete place error:', err);
-    res.status(500).json({ error: 'Failed to delete place' });
-  }
+app.delete('/api/v1/admin/places/:id', requireAuth, requireAdmin, (req: AuthRequest, res) => {
+  const id = parseOptionalPositiveInt(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid place ID' });
+  dataStore.deletePlace(id);
+  dataStore.addAuditLog(req.appUser!.uid, 'delete_place', 'place', String(id));
+  return res.json({ deleted: true });
 });
 
-app.get('/api/v1/admin/contributions', requireAuth, requireAdmin, async (_req, res) => {
-  try {
-    const rows = await db
-      .select()
-      .from(contributions)
-      .orderBy(desc(contributions.createdAt))
-      .limit(100);
-    res.json({ contributions: rows });
-  } catch (err) {
-    console.error('Admin contributions error:', err);
-    res.status(500).json({ error: 'Failed to load contributions' });
-  }
+app.get('/api/v1/admin/contributions', requireAuth, requireAdmin, (_req, res) => {
+  res.json({ contributions: dataStore.getAllContributions(100) });
 });
 
-app.post('/api/v1/admin/contributions/:id/moderate', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
-    const id = Number(req.params.id);
+app.post(
+  '/api/v1/admin/contributions/:id/moderate',
+  requireAuth,
+  requireAdmin,
+  (req: AuthRequest, res) => {
+    const id = parseOptionalPositiveInt(req.params.id);
     const status = req.body?.status;
-    if (!Number.isInteger(id) || (status !== 'approved' && status !== 'rejected')) {
+    if (!id || (status !== 'approved' && status !== 'rejected')) {
       return res.status(400).json({ error: 'Valid contribution ID and status required' });
     }
-
-    const [updated] = await db
-      .update(contributions)
-      .set({
-        status,
-        moderatorNote: typeof req.body?.note === 'string' ? req.body.note.slice(0, 400) : null,
-        reviewedByUid: req.appUser!.uid,
-        reviewedAt: new Date(),
-      })
-      .where(eq(contributions.id, id))
-      .returning();
-
+    const note = sanitizeText(req.body?.note, 400) || null;
+    const updated = dataStore.moderateContribution(id, status, note, req.appUser!.uid);
     if (!updated) return res.status(404).json({ error: 'Contribution not found' });
 
-    if (status === 'approved' && updated.type === 'new_place') {
-      await db.insert(places).values({
-        nameEn: updated.titleEn,
-        nameBn: updated.titleBn,
-        categorySlug: updated.category,
-        addressEn: updated.address || 'Bangladesh',
-        lat: updated.lat,
-        lng: updated.lng,
-        verified: true,
-        source: 'community_verified',
-      });
-    }
+    dataStore.addAuditLog(
+      req.appUser!.uid,
+      `moderate_contribution_${status}`,
+      'contribution',
+      String(id),
+      { titleEn: updated.titleEn }
+    );
 
-    await db.insert(auditLogs).values({
-      actorUid: req.appUser!.uid,
-      action: `moderate_contribution_${status}`,
-      targetType: 'contribution',
-      targetId: String(id),
-      detailsJson: { titleEn: updated.titleEn },
-    });
-
-    res.json({ contribution: updated });
-  } catch (err) {
-    console.error('Moderate contribution error:', err);
-    res.status(500).json({ error: 'Failed to moderate contribution' });
+    return res.json({ contribution: updated });
   }
+);
+
+app.get('/api/v1/admin/reports', requireAuth, requireAdmin, (_req, res) => {
+  res.json({ reports: dataStore.getAllReports(100) });
 });
 
-app.get('/api/v1/admin/reports', requireAuth, requireAdmin, async (_req, res) => {
-  try {
-    const rows = await db.select().from(reports).orderBy(desc(reports.createdAt)).limit(100);
-    res.json({ reports: rows });
-  } catch (err) {
-    console.error('Admin reports error:', err);
-    res.status(500).json({ error: 'Failed to load reports' });
+app.patch('/api/v1/admin/reports/:id', requireAuth, requireAdmin, (req: AuthRequest, res) => {
+  const id = parseOptionalPositiveInt(req.params.id);
+  const status = req.body?.status;
+  if (!id || (status !== 'resolved' && status !== 'dismissed' && status !== 'open')) {
+    return res.status(400).json({ error: 'Valid report ID and status required' });
   }
+  const updated = dataStore.updateReportStatus(id, status);
+  if (!updated) return res.status(404).json({ error: 'Report not found' });
+  return res.json({ report: updated });
 });
 
-app.patch('/api/v1/admin/reports/:id', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
-    const id = Number(req.params.id);
-    const status = req.body?.status;
-    if (!Number.isInteger(id) || (status !== 'resolved' && status !== 'dismissed' && status !== 'open')) {
-      return res.status(400).json({ error: 'Valid report ID and status required' });
-    }
-    const [updated] = await db
-      .update(reports)
-      .set({ status })
-      .where(eq(reports.id, id))
-      .returning();
-    res.json({ report: updated });
-  } catch (err) {
-    console.error('Update report error:', err);
-    res.status(500).json({ error: 'Failed to update report' });
-  }
+app.get('/api/v1/admin/providers', requireAuth, requireAdmin, (_req, res) => {
+  const hasGoogleKey = Boolean(getGoogleMapsApiKey());
+  res.json({
+    providers: dataStore.getProviders().map((p) => ({
+      ...p,
+      secretConfigured: p.envKeyName
+        ? p.envKeyName === 'VITE_GOOGLE_MAPS_API_KEY'
+          ? hasGoogleKey
+          : Boolean(process.env[p.envKeyName])
+        : true,
+    })),
+  });
 });
 
-app.get('/api/v1/admin/providers', requireAuth, requireAdmin, async (_req, res) => {
-  try {
-    const rows = await getActiveProviderConfigs();
-    res.json({
-      providers: rows.map((p) => ({
-        ...p,
-        secretConfigured: p.envKeyName
-          ? p.envKeyName === 'VITE_GOOGLE_MAPS_API_KEY'
-            ? Boolean(getGoogleMapsKey())
-            : Boolean(process.env[p.envKeyName])
-          : true,
-      })),
-    });
-  } catch (err) {
-    console.error('Admin providers error:', err);
-    res.status(500).json({ error: 'Failed to load provider configurations' });
+app.patch('/api/v1/admin/providers/:key', requireAuth, requireAdmin, (req: AuthRequest, res) => {
+  if (req.appUser!.role !== 'super_admin' && req.appUser!.role !== 'admin') {
+    return res.status(403).json({ error: 'Administrative role required to modify provider settings' });
   }
+  const key = sanitizeText(req.params.key, 60);
+  const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined;
+  const isPrimary = typeof req.body?.isPrimary === 'boolean' ? req.body.isPrimary : undefined;
+
+  const updated = dataStore.updateProvider(key, { enabled, isPrimary });
+  if (!updated) return res.status(404).json({ error: 'Provider not found' });
+
+  dataStore.addAuditLog(req.appUser!.uid, 'update_provider', 'provider', key, {
+    enabled,
+    isPrimary,
+  });
+
+  return res.json({ provider: updated });
 });
 
-app.patch('/api/v1/admin/providers/:key', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
-    if (req.appUser!.role !== 'super_admin' && req.appUser!.role !== 'admin') {
-      return res.status(403).json({ error: 'Administrative role required to modify provider settings' });
-    }
-    const key = req.params.key;
-    const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined;
-    const isPrimary = typeof req.body?.isPrimary === 'boolean' ? req.body.isPrimary : undefined;
-
-    const [updated] = await db
-      .update(providerConfigurations)
-      .set({
-        ...(enabled !== undefined ? { enabled } : {}),
-        ...(isPrimary !== undefined ? { isPrimary } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(providerConfigurations.providerKey, key))
-      .returning();
-
-    if (!updated) return res.status(404).json({ error: 'Provider not found' });
-
-    await db.insert(auditLogs).values({
-      actorUid: req.appUser!.uid,
-      action: 'update_provider',
-      targetType: 'provider',
-      targetId: key,
-      detailsJson: { enabled, isPrimary },
-    });
-
-    res.json({ provider: updated });
-  } catch (err) {
-    console.error('Update provider error:', err);
-    res.status(500).json({ error: 'Failed to update provider' });
-  }
+app.get('/api/v1/admin/audit-logs', requireAuth, requireAdmin, (_req, res) => {
+  res.json({ logs: dataStore.getAuditLogs(50) });
 });
 
-app.get('/api/v1/admin/audit-logs', requireAuth, requireAdmin, async (_req, res) => {
-  try {
-    const rows = await db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(50);
-    res.json({ logs: rows });
-  } catch (err) {
-    console.error('Audit logs error:', err);
-    res.status(500).json({ error: 'Failed to load audit logs' });
-  }
+// Unknown /api/* routes return JSON 404 instead of SPA HTML
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
 });
 
-// Mount Vite dev server or production static bundle
+app.use(errorHandler);
+
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -1074,8 +662,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`MapZen server running on http://0.0.0.0:${PORT}`);
+    logger.info(`MapZen server running on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  logger.error('Fatal server startup error', { message: (err as Error).message });
+  process.exit(1);
+});

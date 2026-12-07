@@ -23,6 +23,14 @@ export interface MapCanvasHandle {
   resetNorth: () => void;
 }
 
+export interface GpsLocationState {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  heading: number | null;
+  speed: number | null;
+}
+
 export interface MapCanvasProps {
   lang: Language;
   mapConfig: MapConfigResponse | null;
@@ -35,7 +43,7 @@ export interface MapCanvasProps {
   selectedPlace: SearchResultItem | null;
   routes: RouteAlternative[];
   selectedRouteIndex: number;
-  gpsLocation: { lat: number; lng: number; accuracy: number; heading: number | null } | null;
+  gpsLocation: GpsLocationState | null;
   isNavigating: boolean;
   onMapClick: (lat: number, lng: number) => void;
   onSelectPlace: (place: SearchResultItem) => void;
@@ -71,7 +79,7 @@ const GoogleMapInner = forwardRef<
     selectedPlace: SearchResultItem | null;
     routes: RouteAlternative[];
     selectedRouteIndex: number;
-    gpsLocation: { lat: number; lng: number; accuracy: number; heading: number | null } | null;
+    gpsLocation: GpsLocationState | null;
     isNavigating: boolean;
     onSelectPlace: (place: SearchResultItem) => void;
     onSelectRoute: (index: number) => void;
@@ -130,7 +138,7 @@ const GoogleMapInner = forwardRef<
             north: bbox.maxLat,
             east: bbox.maxLng,
           },
-          56
+          64
         );
       },
       zoomIn() {
@@ -166,7 +174,7 @@ const GoogleMapInner = forwardRef<
     };
   }, [map, showTraffic]);
 
-  // Administrative Boundaries (8 Divisions, 64 Districts, 544 Upazilas) via google.maps.Data
+  // Administrative Boundaries (8 Divisions, 64 Districts, 544 Upazilas)
   useEffect(() => {
     if (!map) return;
     let cancelled = false;
@@ -240,10 +248,10 @@ const GoogleMapInner = forwardRef<
       '/api/v1/geography/divisions/geojson',
       {
         fillColor: '#059669',
-        fillOpacity: 0.07,
-        strokeColor: '#047857',
-        strokeWeight: 2.2,
-        strokeOpacity: 0.85,
+        fillOpacity: 0.05,
+        strokeColor: '#059669',
+        strokeWeight: 1.8,
+        strokeOpacity: 0.75,
         zIndex: 1,
       },
       'division'
@@ -254,11 +262,11 @@ const GoogleMapInner = forwardRef<
       showDistricts,
       '/api/v1/geography/districts/geojson',
       {
-        fillColor: '#0284C7',
-        fillOpacity: 0.05,
-        strokeColor: '#0369A1',
-        strokeWeight: 1.4,
-        strokeOpacity: 0.8,
+        fillColor: '#007AFF',
+        fillOpacity: 0.04,
+        strokeColor: '#007AFF',
+        strokeWeight: 1.25,
+        strokeOpacity: 0.7,
         zIndex: 2,
       },
       'district'
@@ -269,11 +277,11 @@ const GoogleMapInner = forwardRef<
       showUpazilas,
       '/api/v1/geography/upazilas/geojson',
       {
-        fillColor: '#7C3AED',
-        fillOpacity: 0.04,
-        strokeColor: '#6D28D9',
-        strokeWeight: 0.9,
-        strokeOpacity: 0.65,
+        fillColor: '#6366F1',
+        fillOpacity: 0.03,
+        strokeColor: '#4F46E5',
+        strokeWeight: 0.85,
+        strokeOpacity: 0.6,
         zIndex: 3,
       },
       'upazila'
@@ -284,7 +292,6 @@ const GoogleMapInner = forwardRef<
     };
   }, [map, showDivisions, showDistricts, showUpazilas]);
 
-  // Clean up boundary layers on unmount
   useEffect(() => {
     return () => {
       dataLayersRef.current.divisions?.setMap(null);
@@ -293,7 +300,7 @@ const GoogleMapInner = forwardRef<
     };
   }, []);
 
-  // Route Polylines (Active Route + Clickable Alternatives)
+  // Route Polylines (Apple-style Blue Highlighted Active Route + Clickable Alternatives)
   useEffect(() => {
     for (const poly of polylinesRef.current) {
       poly.setMap(null);
@@ -308,7 +315,7 @@ const GoogleMapInner = forwardRef<
         const altPoly = new google.maps.Polyline({
           path,
           strokeColor: '#94A3B8',
-          strokeOpacity: 0.85,
+          strokeOpacity: 0.78,
           strokeWeight: 5,
           zIndex: 10,
           clickable: true,
@@ -326,17 +333,17 @@ const GoogleMapInner = forwardRef<
       const path = active.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }));
       const casing = new google.maps.Polyline({
         path,
-        strokeColor: '#064E3B',
+        strokeColor: '#1E40AF',
         strokeOpacity: 0.35,
-        strokeWeight: 9,
+        strokeWeight: 10,
         zIndex: 20,
         map,
       });
       const mainLine = new google.maps.Polyline({
         path,
-        strokeColor: '#059669',
-        strokeOpacity: 0.96,
-        strokeWeight: 6,
+        strokeColor: '#007AFF',
+        strokeOpacity: 0.98,
+        strokeWeight: 6.5,
         zIndex: 21,
         map,
       });
@@ -356,7 +363,7 @@ const GoogleMapInner = forwardRef<
     if (!map || !isNavigating || !gpsLocation) return;
     map.panTo({ lat: gpsLocation.lat, lng: gpsLocation.lng });
     if ((map.getZoom() ?? 0) < 15.5) {
-      map.setZoom(16.2);
+      map.setZoom(16.5);
     }
     if (typeof map.setTilt === 'function') map.setTilt(45);
     if (gpsLocation.heading !== null && typeof map.setHeading === 'function') {
@@ -364,28 +371,34 @@ const GoogleMapInner = forwardRef<
     }
   }, [map, gpsLocation, isNavigating]);
 
+  const activeRoute = routes[selectedRouteIndex];
+  const activeRouteCoords = activeRoute?.geometry.coordinates;
+  const routeOrigin = activeRouteCoords?.[0];
+  const routeDest = activeRouteCoords?.[activeRouteCoords.length - 1];
+
   return (
     <>
-      {places.map((p) => {
-        if (selectedPlace && selectedPlace.id === p.id) return null;
-        return (
-          <AdvancedMarker
-            key={p.id}
-            position={{ lat: p.lat, lng: p.lng }}
-            title={p.nameEn}
-            onClick={() => onSelectPlace(p)}
-          >
-            <Pin
-              background="#047857"
-              borderColor="#FFFFFF"
-              glyphColor="#FFFFFF"
-              scale={0.88}
-            />
-          </AdvancedMarker>
-        );
-      })}
+      {!isNavigating &&
+        places.map((p) => {
+          if (selectedPlace && selectedPlace.id === p.id) return null;
+          return (
+            <AdvancedMarker
+              key={p.id}
+              position={{ lat: p.lat, lng: p.lng }}
+              title={p.nameEn}
+              onClick={() => onSelectPlace(p)}
+            >
+              <Pin
+                background="#059669"
+                borderColor="#FFFFFF"
+                glyphColor="#FFFFFF"
+                scale={0.85}
+              />
+            </AdvancedMarker>
+          );
+        })}
 
-      {selectedPlace && (
+      {selectedPlace && !activeRoute && (
         <AdvancedMarker
           key={`selected-${selectedPlace.id}`}
           position={{ lat: selectedPlace.lat, lng: selectedPlace.lng }}
@@ -393,10 +406,37 @@ const GoogleMapInner = forwardRef<
           zIndex={50}
         >
           <Pin
+            background="#007AFF"
+            borderColor="#FFFFFF"
+            glyphColor="#FFFFFF"
+            scale={1.12}
+          />
+        </AdvancedMarker>
+      )}
+
+      {routeOrigin && !isNavigating && (
+        <AdvancedMarker
+          key="route-origin-pin"
+          position={{ lat: routeOrigin[1], lng: routeOrigin[0] }}
+          zIndex={45}
+        >
+          <div className="w-5 h-5 rounded-full bg-white border-2 border-[#007AFF] shadow-md flex items-center justify-center">
+            <span className="w-2 h-2 rounded-full bg-[#007AFF]" />
+          </div>
+        </AdvancedMarker>
+      )}
+
+      {routeDest && (
+        <AdvancedMarker
+          key="route-destination-pin"
+          position={{ lat: routeDest[1], lng: routeDest[0] }}
+          zIndex={55}
+        >
+          <Pin
             background="#E11D48"
             borderColor="#FFFFFF"
             glyphColor="#FFFFFF"
-            scale={1.1}
+            scale={1.12}
           />
         </AdvancedMarker>
       )}
@@ -407,9 +447,9 @@ const GoogleMapInner = forwardRef<
           position={{ lat: gpsLocation.lat, lng: gpsLocation.lng }}
           zIndex={60}
         >
-          <div className="relative flex items-center justify-center w-6 h-6">
-            <span className="absolute w-7 h-7 rounded-full bg-sky-500/25" />
-            <span className="relative w-3.5 h-3.5 rounded-full bg-sky-600 border-2 border-white shadow-md" />
+          <div className="relative flex items-center justify-center w-8 h-8">
+            <span className="absolute w-8 h-8 rounded-full bg-[#007AFF]/20" />
+            <span className="relative w-4 h-4 rounded-full bg-[#007AFF] border-[2.5px] border-white shadow-md" />
           </div>
         </AdvancedMarker>
       )}
@@ -426,10 +466,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   if (!googleApiKey) {
     return (
       <div
-        className="w-full h-full bg-slate-100 flex items-center justify-center p-6 text-center"
+        className="w-full h-full bg-[#F5F6F8] flex items-center justify-center p-6 text-center"
         aria-label="Google Maps configuration required"
       >
-        <div className="max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-sm space-y-2">
+        <div className="max-w-md rounded-2xl bg-white border border-slate-200/80 p-6 shadow-sm space-y-2">
           <p className="text-sm font-semibold text-slate-900">
             {props.lang === 'bn'
               ? 'Google Maps Platform API কী প্রয়োজন'
@@ -453,7 +493,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       : 'roadmap';
 
   return (
-    <div className="w-full h-full bg-slate-100" aria-label="Interactive Bangladesh Google Map">
+    <div className="w-full h-full bg-[#F5F6F8]" aria-label="Interactive Bangladesh Google Map">
       <APIProvider
         apiKey={googleApiKey}
         language={props.lang}

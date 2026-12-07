@@ -2,7 +2,13 @@
 
 @layer base {
   :root {
-    font-family: "Plus Jakarta Sans", "Hind Siliguri", system-ui, -apple-system, sans-serif;
+    --mz-blue: #007aff;
+    --mz-blue-hover: #0062d1;
+    --mz-green: #059669;
+    --mz-surface: #ffffff;
+    --mz-surface-soft: #f5f6f8;
+    --mz-border: rgba(15, 23, 42, 0.08);
+    font-family: "Plus Jakarta Sans", "Hind Siliguri", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   }
 
   html,
@@ -13,8 +19,18 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #f8fafc;
+    background-color: #f5f6f8;
     color: #0f172a;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--mz-blue);
+    outline-offset: 2px;
   }
 }
 
@@ -33,4 +49,23 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

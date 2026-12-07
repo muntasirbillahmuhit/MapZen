@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { auth, googleAuthProvider } from './firebase';
+import { auth, googleAuthProvider, isFirebaseConfigured } from './firebase';
 import type { UserProfile } from '../types/map';
 
 interface AuthContextValue {
@@ -15,6 +15,7 @@ interface AuthContextValue {
   profile: UserProfile | null;
   idToken: string | null;
   loading: boolean;
+  authConfigured: boolean;
   signIn: () => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -27,7 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(isFirebaseConfigured);
 
   const fetchBackendProfile = useCallback(async (user: User) => {
     try {
@@ -40,12 +41,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const data = (await res.json()) as { user: UserProfile };
         setProfile(data.user);
       }
-    } catch (err) {
-      console.error('Failed to sync profile:', err);
+    } catch {
+      // Non-fatal profile sync error
     }
   }, []);
 
   useEffect(() => {
+    if (!auth) {
+      setLoading(false);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
@@ -60,12 +65,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [fetchBackendProfile]);
 
   const signIn = useCallback(async () => {
+    if (!auth || !googleAuthProvider) {
+      return;
+    }
     const cred = await signInWithPopup(auth, googleAuthProvider);
     await fetchBackendProfile(cred.user);
   }, [fetchBackendProfile]);
 
   const logout = useCallback(async () => {
-    await signOut(auth);
+    if (auth) {
+      await signOut(auth);
+    }
     setIdToken(null);
     setProfile(null);
   }, []);
@@ -98,6 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profile,
         idToken,
         loading,
+        authConfigured: isFirebaseConfigured,
         signIn,
         logout,
         refreshProfile,

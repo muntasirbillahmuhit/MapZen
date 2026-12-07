@@ -75,7 +75,7 @@ export function SavedPanel({
         <p className="text-xs text-slate-500">{t(lang, 'signInRequired')}</p>
         <button
           onClick={signIn}
-          className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-2"
+          className="px-4 py-2.5 rounded-xl bg-[#007AFF] hover:bg-[#0062D1] text-white text-xs font-semibold inline-flex items-center gap-2"
         >
           <LogIn className="w-4 h-4" />
           {t(lang, 'signInGoogle')}
@@ -276,7 +276,7 @@ export function ContributePanel({
         </p>
         <button
           onClick={signIn}
-          className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-2"
+          className="px-4 py-2.5 rounded-xl bg-[#007AFF] hover:bg-[#0062D1] text-white text-xs font-semibold inline-flex items-center gap-2"
         >
           <LogIn className="w-4 h-4" />
           {t(lang, 'signInGoogle')}
@@ -431,7 +431,7 @@ export function ContributePanel({
         <button
           type="submit"
           disabled={submitting}
-          className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
+          className="w-full py-2.5 px-4 rounded-xl bg-[#007AFF] hover:bg-[#0062D1] text-white text-xs font-semibold disabled:opacity-50"
         >
           {submitting ? 'Submitting...' : t(lang, 'submit')}
         </button>
@@ -646,7 +646,7 @@ export function ProfilePanel({
           </p>
           <button
             onClick={signIn}
-            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2"
+            className="w-full py-2.5 px-4 rounded-xl bg-[#007AFF] hover:bg-[#0062D1] text-white text-xs font-semibold flex items-center justify-center gap-2"
           >
             <LogIn className="w-4 h-4" />
             {t(lang, 'signInGoogle')}

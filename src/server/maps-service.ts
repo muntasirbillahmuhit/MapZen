@@ -1,12 +1,6 @@
-import { asc, eq, ilike, or, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
-import {
-  districts,
-  divisions,
-  places,
-  providerConfigurations,
-  upazilas,
-} from '../db/schema.ts';
+import type { RouteAlternative, RouteStep, SearchResultItem } from '../types/map.ts';
+import { GMP_SOLUTION_ID, getGoogleMapsApiKey } from './config.ts';
+import { dataStore } from './data-store.ts';
 import {
   BANGLADESH_BOUNDS,
   BANGLADESH_CENTER,
@@ -14,103 +8,61 @@ import {
   isWithinBangladesh,
 } from './geo-utils.ts';
 
-const GMP_SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
-
-export function getGoogleMapsKey(): string | undefined {
-  return (
-    process.env.GOOGLE_MAPS_PLATFORM_KEY?.trim() ||
-    process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
-    undefined
-  );
+interface CacheEntry<T> {
+  expiresAt: number;
+  data: T;
 }
 
-export interface SearchResultItem {
-  id: string;
-  source: 'database' | 'google_places' | 'google_geocoding';
-  type: 'division' | 'district' | 'upazila' | 'place' | 'address';
-  category: string;
-  nameEn: string;
-  nameBn: string | null;
-  subtitle: string;
-  lat: number;
-  lng: number;
-  placeId?: string | null;
-  osmId?: string | null;
-  bbox?: { minLng: number; minLat: number; maxLng: number; maxLat: number } | null;
-  phone?: string | null;
-  openingHours?: string | null;
-  regularOpeningHoursText?: string[] | null;
-  website?: string | null;
-  googleMapsUri?: string | null;
-  rating?: number | null;
-  userRatingCount?: number | null;
-  primaryTypeDisplayName?: string | null;
-  businessStatus?: string | null;
-  verified?: boolean;
-}
-
-export interface RouteStep {
-  instructionEn: string;
-  instructionBn: string;
-  roadName: string;
-  distanceMeters: number;
-  durationSeconds: number;
-  maneuverType: string;
-  maneuverModifier?: string;
-  location: [number, number]; // [lng, lat]
-}
-
-export interface RouteAlternative {
-  id: string;
-  summary: string;
-  distanceMeters: number;
-  durationSeconds: number;
-  geometry: {
-    type: 'LineString';
-    coordinates: [number, number][];
-  };
-  steps: RouteStep[];
-}
-
-// Short-lived in-memory cache (<= 5 min, compliant with GMP caching limits & prevents duplicate bursts)
-const cacheStore = new Map<string, { expiresAt: number; data: unknown }>();
-function getCached<T>(key: string): T | null {
-  const entry = cacheStore.get(key);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    cacheStore.delete(key);
-    return null;
-  }
-  return entry.data as T;
-}
-function setCached(key: string, data: unknown, ttlMs = 300_000) {
-  if (cacheStore.size > 500) {
-    const firstKey = cacheStore.keys().next().value;
-    if (firstKey) cacheStore.delete(firstKey);
-  }
-  cacheStore.set(key, { expiresAt: Date.now() + ttlMs, data });
-}
-
-// Non-retryable failed request latch (429 / 403 / 400) so identical queries never spin in retry loops
+const memCache = new Map<string, CacheEntry<unknown>>();
 const failedRequestLatch = new Map<
   string,
   { expiresAt: number; quotaExceeded: boolean; message: string }
 >();
-function checkFailedLatch(key: string) {
-  const item = failedRequestLatch.get(key);
-  if (!item) return null;
-  if (Date.now() > item.expiresAt) {
+
+const MAX_CACHE_ENTRIES = 600;
+
+function getCached<T>(key: string): T | null {
+  const hit = memCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    memCache.delete(key);
+    return null;
+  }
+  return hit.data as T;
+}
+
+function setCached<T>(key: string, data: T, ttlMs: number) {
+  if (memCache.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = memCache.keys().next().value;
+    if (firstKey) memCache.delete(firstKey);
+  }
+  memCache.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
+
+function checkFailedLatch(key: string): { quotaExceeded: boolean; message: string } | null {
+  const hit = failedRequestLatch.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
     failedRequestLatch.delete(key);
     return null;
   }
-  return item;
+  return { quotaExceeded: hit.quotaExceeded, message: hit.message };
 }
-function setFailedLatch(key: string, quotaExceeded: boolean, message: string) {
+
+function setFailedLatch(key: string, quotaExceeded: boolean, message: string, ttlMs = 60_000) {
+  if (failedRequestLatch.size > 400) {
+    const firstKey = failedRequestLatch.keys().next().value;
+    if (firstKey) failedRequestLatch.delete(firstKey);
+  }
   failedRequestLatch.set(key, {
-    expiresAt: Date.now() + (quotaExceeded ? 60_000 : 30_000),
     quotaExceeded,
-    message,
+    message: sanitizeErrorMessage(message),
+    expiresAt: Date.now() + ttlMs,
   });
+}
+
+function sanitizeErrorMessage(msg: string): string {
+  return msg.replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]').slice(0, 260);
 }
 
 function isQuotaErrorStatus(httpStatus: number, apiStatus?: string): boolean {
@@ -122,10 +74,7 @@ function isQuotaErrorStatus(httpStatus: number, apiStatus?: string): boolean {
   );
 }
 
-/**
- * Standard Google Encoded Polyline Algorithm Format decoder -> GeoJSON [lng, lat][]
- */
-export function decodeEncodedPolyline(encoded: string): [number, number][] {
+function decodeEncodedPolyline(encoded: string): [number, number][] {
   const coords: [number, number][] = [];
   let index = 0;
   let lat = 0;
@@ -164,51 +113,9 @@ function parseGoogleDurationSeconds(dur?: string): number {
   return match ? Math.round(Number(match[1])) : 0;
 }
 
-async function recordProviderTelemetry(
-  providerKey: string,
-  ok: boolean,
-  errorMessage?: string
-) {
-  try {
-    if (ok) {
-      await db
-        .update(providerConfigurations)
-        .set({
-          usageCount: sql`${providerConfigurations.usageCount} + 1`,
-          lastCheckedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(providerConfigurations.providerKey, providerKey));
-    } else {
-      await db
-        .update(providerConfigurations)
-        .set({
-          usageCount: sql`${providerConfigurations.usageCount} + 1`,
-          errorCount: sql`${providerConfigurations.errorCount} + 1`,
-          lastError: (errorMessage || 'Provider request failed').slice(0, 300),
-          lastCheckedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(providerConfigurations.providerKey, providerKey));
-    }
-  } catch {
-    // Telemetry updates should never block requests
-  }
-}
-
-export async function getActiveProviderConfigs() {
-  return db
-    .select()
-    .from(providerConfigurations)
-    .orderBy(asc(providerConfigurations.category), asc(providerConfigurations.priority));
-}
-
-export async function getPublicMapConfig() {
-  const providers = await getActiveProviderConfigs();
-  const googleKey = getGoogleMapsKey();
-  const googleEnabled =
-    Boolean(googleKey) &&
-    (providers.find((p) => p.providerKey === 'google_maps_js')?.enabled ?? true);
+export function getPublicMapConfig() {
+  const googleKey = getGoogleMapsApiKey();
+  const googleEnabled = Boolean(googleKey) && dataStore.isProviderEnabled('google_maps_js');
 
   return {
     primaryMapProvider: googleEnabled ? ('google_maps' as const) : ('unconfigured' as const),
@@ -282,6 +189,8 @@ interface GooglePlaceNode {
   businessStatus?: string;
   nationalPhoneNumber?: string;
   websiteUri?: string;
+  editorialSummary?: { text?: string };
+  photos?: Array<{ name?: string; widthPx?: number; heightPx?: number }>;
   regularOpeningHours?: { weekdayDescriptions?: string[]; openNow?: boolean };
 }
 
@@ -299,6 +208,13 @@ function mapGooglePlaceToSearchItem(
     ? `${haversineDistanceKm(centerPoint.lat, centerPoint.lng, lat, lng).toFixed(1)} km · `
     : '';
   const isBnText = /[\u0980-\u09FF]/.test(title);
+  const photoUrls = Array.isArray(p.photos)
+    ? p.photos
+        .map((ph) => ph?.name)
+        .filter((name): name is string => Boolean(name && /^places\/[A-Za-z0-9_-]+\/photos\/[A-Za-z0-9_-]+$/.test(name)))
+        .slice(0, 6)
+        .map((name) => `/api/v1/places/photo?name=${encodeURIComponent(name)}&maxWidthPx=900`)
+    : null;
 
   return {
     id: p.id ? `gplace-${p.id}` : `gplace-${lat.toFixed(5)}-${lng.toFixed(5)}`,
@@ -318,20 +234,25 @@ function mapGooglePlaceToSearchItem(
     businessStatus: p.businessStatus || null,
     phone: p.nationalPhoneNumber || null,
     website: p.websiteUri || null,
+    editorialSummary: p.editorialSummary?.text || null,
+    photos: photoUrls && photoUrls.length > 0 ? photoUrls : null,
     regularOpeningHoursText: p.regularOpeningHours?.weekdayDescriptions || null,
     openingHours: p.regularOpeningHours?.weekdayDescriptions?.[0] || null,
+    openNow:
+      typeof p.regularOpeningHours?.openNow === 'boolean'
+        ? p.regularOpeningHours.openNow
+        : null,
   };
 }
 
-/**
- * Forward Geocoding via Google Geocoding API (restricted to Bangladesh)
- */
 export async function forwardGeocodeGoogle(
   address: string,
   lang: 'bn' | 'en' = 'en'
 ): Promise<{ results: SearchResultItem[]; quotaExceeded: boolean; error?: string }> {
-  const key = getGoogleMapsKey();
-  if (!key) return { results: [], quotaExceeded: false, error: 'Google Maps key not configured' };
+  const key = getGoogleMapsApiKey();
+  if (!key || !dataStore.isProviderEnabled('google_geocoding')) {
+    return { results: [], quotaExceeded: false, error: 'Google Geocoding API is disabled or unconfigured' };
+  }
 
   const latchKey = `ggeo:${lang}:${address.toLowerCase()}`;
   const latched = checkFailedLatch(latchKey);
@@ -365,8 +286,10 @@ export async function forwardGeocodeGoogle(
 
     if (!res.ok || isQuotaErrorStatus(res.status, data.status)) {
       const quota = isQuotaErrorStatus(res.status, data.status);
-      const msg = data.error_message || `Google Geocoding HTTP ${res.status} (${data.status})`;
-      await recordProviderTelemetry('google_geocoding', false, msg);
+      const msg = sanitizeErrorMessage(
+        data.error_message || `Google Geocoding HTTP ${res.status} (${data.status || 'ERROR'})`
+      );
+      dataStore.recordProviderUsage('google_geocoding', false, msg);
       if (quota || res.status === 403 || res.status === 400) {
         setFailedLatch(latchKey, quota, msg);
       }
@@ -374,14 +297,13 @@ export async function forwardGeocodeGoogle(
     }
 
     if (data.status === 'REQUEST_DENIED' || data.status === 'INVALID_REQUEST') {
-      const msg = data.error_message || `Google Geocoding ${data.status}`;
-      await recordProviderTelemetry('google_geocoding', false, msg);
+      const msg = sanitizeErrorMessage(data.error_message || `Google Geocoding ${data.status}`);
+      dataStore.recordProviderUsage('google_geocoding', false, msg);
       setFailedLatch(latchKey, false, msg);
       return { results: [], quotaExceeded: false, error: msg };
     }
 
-    await recordProviderTelemetry('google_geocoding', true);
-
+    dataStore.recordProviderUsage('google_geocoding', true);
     const mapped: SearchResultItem[] = [];
     for (const r of data.results || []) {
       const loc = r.geometry?.location;
@@ -411,18 +333,338 @@ export async function forwardGeocodeGoogle(
             : null,
       });
     }
-
     return { results: mapped, quotaExceeded: false };
   } catch (err) {
-    const msg = (err as Error).message;
-    await recordProviderTelemetry('google_geocoding', false, msg);
+    const msg = sanitizeErrorMessage((err as Error).message);
+    dataStore.recordProviderUsage('google_geocoding', false, msg);
     return { results: [], quotaExceeded: false, error: msg };
   }
 }
 
-/**
- * Google Places API (New) Autocomplete (places:autocomplete)
- */
+export async function searchBangladesh(
+  rawQuery: string,
+  lang: 'bn' | 'en' = 'en',
+  limit = 12
+): Promise<{ results: SearchResultItem[]; providersUsed: string[]; quotaExceeded?: boolean }> {
+  dataStore.ensureInitialized();
+  const query = rawQuery.trim();
+  if (!query) return { results: [], providersUsed: [] };
+
+  const cacheKey = `search:${lang}:${limit}:${query.toLowerCase()}`;
+  const cached = getCached<{
+    results: SearchResultItem[];
+    providersUsed: string[];
+    quotaExceeded?: boolean;
+  }>(cacheKey);
+  if (cached) return cached;
+
+  const qLower = query.toLowerCase();
+  const results: SearchResultItem[] = [];
+  const providersUsed: string[] = ['bangladesh_catalog'];
+
+  for (const d of dataStore.divisions) {
+    if (d.nameEn.toLowerCase().includes(qLower) || d.nameBn.includes(query)) {
+      results.push({
+        id: `div-${d.id}`,
+        source: 'database',
+        type: 'division',
+        category: 'division',
+        nameEn: `${d.nameEn} Division`,
+        nameBn: `${d.nameBn} বিভাগ`,
+        subtitle: lang === 'bn' ? 'প্রশাসনিক বিভাগ · বাংলাদেশ' : 'Administrative Division · Bangladesh',
+        lat: d.centerLat,
+        lng: d.centerLng,
+        bbox: d.bboxJson,
+        verified: true,
+      });
+      if (results.length >= 4) break;
+    }
+  }
+
+  let distCount = 0;
+  for (const d of dataStore.districts) {
+    if (d.nameEn.toLowerCase().includes(qLower) || d.nameBn.includes(query)) {
+      results.push({
+        id: `dist-${d.id}`,
+        source: 'database',
+        type: 'district',
+        category: 'district',
+        nameEn: `${d.nameEn} District`,
+        nameBn: `${d.nameBn} জেলা`,
+        subtitle: lang === 'bn' ? 'জেলা · বাংলাদেশ' : 'District · Bangladesh',
+        lat: d.centerLat,
+        lng: d.centerLng,
+        bbox: d.bboxJson,
+        verified: true,
+      });
+      distCount++;
+      if (distCount >= 4) break;
+    }
+  }
+
+  let upzCount = 0;
+  for (const u of dataStore.upazilas) {
+    if (u.nameEn.toLowerCase().includes(qLower) || (u.nameBn && u.nameBn.includes(query))) {
+      results.push({
+        id: `upz-${u.id}`,
+        source: 'database',
+        type: 'upazila',
+        category: 'upazila',
+        nameEn: `${u.nameEn} Upazila`,
+        nameBn: u.nameBn ? `${u.nameBn} উপজেলা` : null,
+        subtitle: lang === 'bn' ? 'উপজেলা · বাংলাদেশ' : 'Upazila · Bangladesh',
+        lat: u.centerLat,
+        lng: u.centerLng,
+        bbox: u.bboxJson,
+        verified: true,
+      });
+      upzCount++;
+      if (upzCount >= 4) break;
+    }
+  }
+
+  let placeCount = 0;
+  for (const p of dataStore.getPlaces()) {
+    if (
+      p.nameEn.toLowerCase().includes(qLower) ||
+      (p.nameBn && p.nameBn.includes(query)) ||
+      p.addressEn.toLowerCase().includes(qLower) ||
+      p.categorySlug.toLowerCase().includes(qLower)
+    ) {
+      results.push({
+        id: `place-${p.id}`,
+        source: 'database',
+        type: 'place',
+        category: p.categorySlug,
+        nameEn: p.nameEn,
+        nameBn: p.nameBn,
+        subtitle: p.addressEn || 'Bangladesh',
+        lat: p.lat,
+        lng: p.lng,
+        osmId: p.osmId,
+        phone: p.phone,
+        openingHours: p.openingHours,
+        website: p.website,
+        verified: p.verified,
+      });
+      placeCount++;
+      if (placeCount >= 6) break;
+    }
+  }
+
+  let externalFetched = false;
+  let quotaExceeded = false;
+  const googleKey = getGoogleMapsApiKey();
+  if (googleKey && dataStore.isProviderEnabled('google_places_new')) {
+    const latchKey = `gsearch:${lang}:${qLower}`;
+    const latched = checkFailedLatch(latchKey);
+    if (latched) {
+      quotaExceeded = latched.quotaExceeded;
+    } else {
+      try {
+        const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': googleKey,
+            'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
+            'X-Goog-FieldMask':
+              'places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryTypeDisplayName,places.googleMapsUri,places.rating,places.userRatingCount,places.businessStatus,places.photos',
+          },
+          body: JSON.stringify({
+            textQuery: query,
+            languageCode: lang,
+            regionCode: 'BD',
+            pageSize: Math.min(limit, 10),
+            locationBias: {
+              rectangle: {
+                low: { latitude: BANGLADESH_BOUNDS.minLat, longitude: BANGLADESH_BOUNDS.minLng },
+                high: { latitude: BANGLADESH_BOUNDS.maxLat, longitude: BANGLADESH_BOUNDS.maxLng },
+              },
+            },
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        const data = (await res.json()) as {
+          error?: { status?: string; message?: string };
+          places?: GooglePlaceNode[];
+        };
+        if (!res.ok) {
+          const isQuota = isQuotaErrorStatus(res.status, data.error?.status);
+          const msg = sanitizeErrorMessage(
+            data.error?.message || `Google Places Text Search HTTP ${res.status}`
+          );
+          dataStore.recordProviderUsage('google_places_new', false, msg);
+          if (isQuota) quotaExceeded = true;
+          if (isQuota || res.status === 403 || res.status === 400) {
+            setFailedLatch(latchKey, isQuota, msg);
+          }
+        } else {
+          dataStore.recordProviderUsage('google_places_new', true);
+          providersUsed.push('google_places');
+          let addedCount = 0;
+          for (const gp of data.places || []) {
+            const item = mapGooglePlaceToSearchItem(gp, lang);
+            if (!item || !isWithinBangladesh(item.lat, item.lng)) continue;
+            results.push(item);
+            addedCount++;
+          }
+          if (addedCount > 0) externalFetched = true;
+        }
+      } catch (err) {
+        dataStore.recordProviderUsage(
+          'google_places_new',
+          false,
+          sanitizeErrorMessage((err as Error).message)
+        );
+      }
+
+      if (!externalFetched && !quotaExceeded) {
+        const geo = await forwardGeocodeGoogle(query, lang);
+        if (geo.quotaExceeded) quotaExceeded = true;
+        if (geo.results.length > 0) {
+          providersUsed.push('google_geocoding');
+          results.push(...geo.results);
+        }
+      }
+    }
+  }
+
+  const deduped: SearchResultItem[] = [];
+  for (const item of results) {
+    const duplicate = deduped.some(
+      (existing) =>
+        existing.type === item.type &&
+        haversineDistanceKm(existing.lat, existing.lng, item.lat, item.lng) < 0.08 &&
+        existing.nameEn.toLowerCase() === item.nameEn.toLowerCase()
+    );
+    if (!duplicate) deduped.push(item);
+    if (deduped.length >= limit) break;
+  }
+
+  const payload = {
+    results: deduped,
+    providersUsed,
+    ...(quotaExceeded ? { quotaExceeded: true } : {}),
+  };
+  if (!quotaExceeded) setCached(cacheKey, payload, 300_000);
+  return payload;
+}
+
+export async function reverseGeocode(lat: number, lng: number, lang: 'bn' | 'en' = 'en') {
+  const cacheKey = `rev:${lang}:${lat.toFixed(4)}:${lng.toFixed(4)}`;
+  const cached = getCached<Record<string, unknown>>(cacheKey);
+  if (cached) return cached;
+
+  const nearest = dataStore.findNearestPlaces(lat, lng, 'all', 1);
+  const nearestDb = nearest.map((p) => ({
+    id: p.id,
+    nameEn: p.nameEn,
+    nameBn: p.nameBn,
+    categorySlug: p.categorySlug,
+    addressEn: p.addressEn,
+    lat: p.lat,
+    lng: p.lng,
+    distMeters: p.distKm * 1000,
+  }));
+
+  const googleKey = getGoogleMapsApiKey();
+  let quotaExceeded = false;
+  if (googleKey && dataStore.isProviderEnabled('google_geocoding')) {
+    const latchKey = `grev:${lang}:${lat.toFixed(4)}:${lng.toFixed(4)}`;
+    const latched = checkFailedLatch(latchKey);
+    if (latched) {
+      quotaExceeded = latched.quotaExceeded;
+    } else {
+      try {
+        const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+        url.searchParams.set('latlng', `${lat},${lng}`);
+        url.searchParams.set('language', lang);
+        url.searchParams.set('key', keyOrThrow(googleKey));
+
+        const res = await fetch(url.toString(), { signal: AbortSignal.timeout(4500) });
+        const data = (await res.json()) as {
+          status?: string;
+          error_message?: string;
+          results?: Array<{
+            place_id?: string;
+            formatted_address?: string;
+            address_components?: Array<{
+              long_name: string;
+              short_name: string;
+              types: string[];
+            }>;
+          }>;
+        };
+
+        if (!res.ok || isQuotaErrorStatus(res.status, data.status)) {
+          const isQuota = isQuotaErrorStatus(res.status, data.status);
+          const msg = sanitizeErrorMessage(
+            data.error_message || `Google Reverse Geocode HTTP ${res.status} (${data.status || 'ERROR'})`
+          );
+          dataStore.recordProviderUsage('google_geocoding', false, msg);
+          if (isQuota) quotaExceeded = true;
+          if (isQuota || res.status === 403 || res.status === 400) {
+            setFailedLatch(latchKey, isQuota, msg);
+          }
+        } else if (data.results && data.results.length > 0) {
+          dataStore.recordProviderUsage('google_geocoding', true);
+          const top = data.results[0];
+          const comps = top.address_components || [];
+          const findComp = (type: string) =>
+            comps.find((c) => c.types.includes(type))?.long_name || null;
+          const locality =
+            findComp('sublocality_level_1') ||
+            findComp('sublocality') ||
+            findComp('route') ||
+            findComp('locality') ||
+            findComp('administrative_area_level_2') ||
+            top.formatted_address?.split(',')[0] ||
+            `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+
+          const result = {
+            lat,
+            lng,
+            placeId: top.place_id || null,
+            nameEn: locality,
+            nameBn: lang === 'bn' && /[\u0980-\u09FF]/.test(locality) ? locality : null,
+            address: top.formatted_address || 'Bangladesh',
+            district: findComp('administrative_area_level_2'),
+            division: findComp('administrative_area_level_1'),
+            postcode: findComp('postal_code'),
+            nearestPlace: nearestDb[0] ?? null,
+            source: 'google_geocoding',
+            quotaExceeded: false,
+          };
+          setCached(cacheKey, result, 300_000);
+          return result;
+        }
+      } catch (err) {
+        dataStore.recordProviderUsage(
+          'google_geocoding',
+          false,
+          sanitizeErrorMessage((err as Error).message)
+        );
+      }
+    }
+  }
+
+  return {
+    lat,
+    lng,
+    nameEn: nearestDb[0]?.nameEn || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+    nameBn: nearestDb[0]?.nameBn || null,
+    address: nearestDb[0]?.addressEn || 'Bangladesh',
+    nearestPlace: nearestDb[0] ?? null,
+    source: 'database',
+    ...(quotaExceeded ? { quotaExceeded: true } : {}),
+  };
+}
+
+function keyOrThrow(k: string): string {
+  return k;
+}
+
 export async function autocompletePlacesGoogle(params: {
   input: string;
   lang: 'bn' | 'en';
@@ -430,9 +672,9 @@ export async function autocompletePlacesGoogle(params: {
   lat?: number;
   lng?: number;
 }) {
-  const key = getGoogleMapsKey();
+  const key = getGoogleMapsApiKey();
   const q = params.input.trim();
-  if (!key || q.length < 2) {
+  if (!key || q.length < 2 || !dataStore.isProviderEnabled('google_places_new')) {
     return { suggestions: [], quotaExceeded: false };
   }
 
@@ -496,15 +738,17 @@ export async function autocompletePlacesGoogle(params: {
 
     if (!res.ok) {
       const quota = isQuotaErrorStatus(res.status, data.error?.status);
-      const msg = data.error?.message || `Places Autocomplete HTTP ${res.status}`;
-      await recordProviderTelemetry('google_places_new', false, msg);
+      const msg = sanitizeErrorMessage(
+        data.error?.message || `Places Autocomplete HTTP ${res.status}`
+      );
+      dataStore.recordProviderUsage('google_places_new', false, msg);
       if (quota || res.status === 403 || res.status === 400) {
         setFailedLatch(latchKey, quota, msg);
       }
       return { suggestions: [], quotaExceeded: quota, error: msg };
     }
 
-    await recordProviderTelemetry('google_places_new', true);
+    dataStore.recordProviderUsage('google_places_new', true);
     return {
       suggestions: (data.suggestions || [])
         .map((s) => s.placePrediction)
@@ -521,23 +765,20 @@ export async function autocompletePlacesGoogle(params: {
       quotaExceeded: false,
     };
   } catch (err) {
-    const msg = (err as Error).message;
-    await recordProviderTelemetry('google_places_new', false, msg);
+    const msg = sanitizeErrorMessage((err as Error).message);
+    dataStore.recordProviderUsage('google_places_new', false, msg);
     return { suggestions: [], quotaExceeded: false, error: msg };
   }
 }
 
-/**
- * Google Places API (New) Place Details (GET /v1/places/{placeId})
- */
 export async function getGooglePlaceDetails(
   placeId: string,
   lang: 'bn' | 'en' = 'en',
   sessionToken?: string
 ) {
-  const key = getGoogleMapsKey();
-  if (!key) {
-    return { place: null, quotaExceeded: false, error: 'Google Maps key not configured' };
+  const key = getGoogleMapsApiKey();
+  if (!key || !dataStore.isProviderEnabled('google_places_new')) {
+    return { place: null, quotaExceeded: false, error: 'Google Places API disabled or unconfigured' };
   }
 
   const cacheKey = `gdetails:${lang}:${placeId}`;
@@ -561,7 +802,7 @@ export async function getGooglePlaceDetails(
         'X-Goog-Api-Key': key,
         'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
         'X-Goog-FieldMask':
-          'id,displayName,formattedAddress,location,types,primaryTypeDisplayName,googleMapsUri,rating,userRatingCount,nationalPhoneNumber,regularOpeningHours,websiteUri,businessStatus',
+          'id,displayName,formattedAddress,location,types,primaryTypeDisplayName,googleMapsUri,rating,userRatingCount,businessStatus,nationalPhoneNumber,websiteUri,regularOpeningHours,editorialSummary,photos',
       },
       signal: AbortSignal.timeout(5000),
     });
@@ -572,382 +813,69 @@ export async function getGooglePlaceDetails(
 
     if (!res.ok) {
       const quota = isQuotaErrorStatus(res.status, data.error?.status);
-      const msg = data.error?.message || `Place Details HTTP ${res.status}`;
-      await recordProviderTelemetry('google_places_new', false, msg);
+      const msg = sanitizeErrorMessage(
+        data.error?.message || `Google Place Details HTTP ${res.status}`
+      );
+      dataStore.recordProviderUsage('google_places_new', false, msg);
       if (quota || res.status === 403 || res.status === 400) {
         setFailedLatch(latchKey, quota, msg);
       }
       return { place: null, quotaExceeded: quota, error: msg };
     }
 
-    await recordProviderTelemetry('google_places_new', true);
+    dataStore.recordProviderUsage('google_places_new', true);
     const mapped = mapGooglePlaceToSearchItem(data, lang);
-    if (mapped) {
-      setCached(cacheKey, { place: mapped }, 300_000);
-    }
+    if (!mapped) return { place: null, quotaExceeded: false };
+    setCached(cacheKey, { place: mapped }, 300_000);
     return { place: mapped, quotaExceeded: false };
   } catch (err) {
-    const msg = (err as Error).message;
-    await recordProviderTelemetry('google_places_new', false, msg);
+    const msg = sanitizeErrorMessage((err as Error).message);
+    dataStore.recordProviderUsage('google_places_new', false, msg);
     return { place: null, quotaExceeded: false, error: msg };
   }
 }
 
-export async function searchBangladesh(
-  rawQuery: string,
-  lang: 'bn' | 'en' = 'en',
-  limit = 12
-): Promise<{ results: SearchResultItem[]; providersUsed: string[]; quotaExceeded?: boolean }> {
-  const query = rawQuery.trim();
-  if (!query) return { results: [], providersUsed: [] };
+export async function fetchGooglePlacePhoto(
+  photoName: string,
+  maxWidthPx = 900
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  if (!/^places\/[A-Za-z0-9_-]+\/photos\/[A-Za-z0-9_-]+$/.test(photoName)) {
+    return null;
+  }
+  const key = getGoogleMapsApiKey();
+  if (!key || !dataStore.isProviderEnabled('google_places_new')) {
+    return null;
+  }
 
-  const cacheKey = `search:${lang}:${query.toLowerCase()}:${limit}`;
-  const cached = getCached<{
-    results: SearchResultItem[];
-    providersUsed: string[];
-    quotaExceeded?: boolean;
-  }>(cacheKey);
+  const cacheKey = `gphoto:${photoName}:${maxWidthPx}`;
+  const cached = getCached<{ buffer: Buffer; contentType: string }>(cacheKey);
   if (cached) return cached;
 
-  const pattern = `%${query}%`;
-  const results: SearchResultItem[] = [];
-  const providersUsed: string[] = ['postgresql'];
+  const url = new URL(`https://places.googleapis.com/v1/${photoName}/media`);
+  url.searchParams.set('maxWidthPx', String(maxWidthPx));
 
-  // 1. Verified Bangladesh Divisions (8), Districts (64), Upazilas (544), and Database Places
-  const [divMatches, distMatches, upzMatches, placeMatches] = await Promise.all([
-    db
-      .select({
-        id: divisions.id,
-        code: divisions.code,
-        nameEn: divisions.nameEn,
-        nameBn: divisions.nameBn,
-        centerLat: divisions.centerLat,
-        centerLng: divisions.centerLng,
-        bboxJson: divisions.bboxJson,
-      })
-      .from(divisions)
-      .where(or(ilike(divisions.nameEn, pattern), ilike(divisions.nameBn, pattern)))
-      .limit(3),
-    db
-      .select({
-        id: districts.id,
-        code: districts.code,
-        nameEn: districts.nameEn,
-        nameBn: districts.nameBn,
-        centerLat: districts.centerLat,
-        centerLng: districts.centerLng,
-        bboxJson: districts.bboxJson,
-      })
-      .from(districts)
-      .where(or(ilike(districts.nameEn, pattern), ilike(districts.nameBn, pattern)))
-      .limit(4),
-    db
-      .select({
-        id: upazilas.id,
-        code: upazilas.code,
-        nameEn: upazilas.nameEn,
-        nameBn: upazilas.nameBn,
-        centerLat: upazilas.centerLat,
-        centerLng: upazilas.centerLng,
-        bboxJson: upazilas.bboxJson,
-      })
-      .from(upazilas)
-      .where(ilike(upazilas.nameEn, pattern))
-      .limit(4),
-    db
-      .select()
-      .from(places)
-      .where(
-        or(
-          ilike(places.nameEn, pattern),
-          ilike(places.nameBn, pattern),
-          ilike(places.addressEn, pattern),
-          ilike(places.categorySlug, pattern)
-        )
-      )
-      .limit(6),
-  ]);
+  const res = await fetch(url.toString(), {
+    method: 'GET',
+    headers: {
+      'X-Goog-Api-Key': key,
+      'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
+    },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(6000),
+  });
 
-  for (const d of divMatches) {
-    results.push({
-      id: `div-${d.id}`,
-      source: 'database',
-      type: 'division',
-      category: 'division',
-      nameEn: `${d.nameEn} Division`,
-      nameBn: `${d.nameBn} বিভাগ`,
-      subtitle: lang === 'bn' ? 'প্রশাসনিক বিভাগ · বাংলাদেশ' : 'Administrative Division · Bangladesh',
-      lat: d.centerLat,
-      lng: d.centerLng,
-      bbox: d.bboxJson as SearchResultItem['bbox'],
-      verified: true,
-    });
+  if (!res.ok) {
+    return null;
   }
 
-  for (const d of distMatches) {
-    results.push({
-      id: `dist-${d.id}`,
-      source: 'database',
-      type: 'district',
-      category: 'district',
-      nameEn: `${d.nameEn} District`,
-      nameBn: `${d.nameBn} জেলা`,
-      subtitle: lang === 'bn' ? 'জেলা · বাংলাদেশ' : 'District · Bangladesh',
-      lat: d.centerLat,
-      lng: d.centerLng,
-      bbox: d.bboxJson as SearchResultItem['bbox'],
-      verified: true,
-    });
+  const contentType = res.headers.get('content-type') || 'image/jpeg';
+  if (!contentType.startsWith('image/')) {
+    return null;
   }
-
-  for (const u of upzMatches) {
-    results.push({
-      id: `upz-${u.id}`,
-      source: 'database',
-      type: 'upazila',
-      category: 'upazila',
-      nameEn: `${u.nameEn} Upazila`,
-      nameBn: u.nameBn ? `${u.nameBn} উপজেলা` : null,
-      subtitle: lang === 'bn' ? 'উপজেলা · বাংলাদেশ' : 'Upazila · Bangladesh',
-      lat: u.centerLat,
-      lng: u.centerLng,
-      bbox: u.bboxJson as SearchResultItem['bbox'],
-      verified: true,
-    });
-  }
-
-  for (const p of placeMatches) {
-    results.push({
-      id: `place-${p.id}`,
-      source: 'database',
-      type: 'place',
-      category: p.categorySlug,
-      nameEn: p.nameEn,
-      nameBn: p.nameBn,
-      subtitle: p.addressEn || 'Bangladesh',
-      lat: p.lat,
-      lng: p.lng,
-      osmId: p.osmId,
-      phone: p.phone,
-      openingHours: p.openingHours,
-      website: p.website,
-      verified: p.verified,
-    });
-  }
-
-  // 2. Google Places API (New) Text Search + Google Geocoding API
-  let externalFetched = false;
-  let quotaExceeded = false;
-  const googleKey = getGoogleMapsKey();
-
-  if (googleKey) {
-    const latchKey = `gsearch:${lang}:${query.toLowerCase()}`;
-    const latched = checkFailedLatch(latchKey);
-    if (latched) {
-      quotaExceeded = latched.quotaExceeded;
-    } else {
-      try {
-        const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Goog-Api-Key': googleKey,
-            'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
-            'X-Goog-FieldMask':
-              'places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryTypeDisplayName,places.googleMapsUri,places.rating,places.userRatingCount,places.businessStatus',
-          },
-          body: JSON.stringify({
-            textQuery: query,
-            languageCode: lang,
-            regionCode: 'BD',
-            pageSize: Math.min(limit, 10),
-            locationBias: {
-              rectangle: {
-                low: { latitude: BANGLADESH_BOUNDS.minLat, longitude: BANGLADESH_BOUNDS.minLng },
-                high: { latitude: BANGLADESH_BOUNDS.maxLat, longitude: BANGLADESH_BOUNDS.maxLng },
-              },
-            },
-          }),
-          signal: AbortSignal.timeout(5000),
-        });
-
-        const data = (await res.json()) as {
-          error?: { status?: string; message?: string };
-          places?: GooglePlaceNode[];
-        };
-
-        if (!res.ok) {
-          const isQuota = isQuotaErrorStatus(res.status, data.error?.status);
-          const msg = data.error?.message || `Google Places Text Search HTTP ${res.status}`;
-          await recordProviderTelemetry('google_places_new', false, msg);
-          if (isQuota) quotaExceeded = true;
-          if (isQuota || res.status === 403 || res.status === 400) {
-            setFailedLatch(latchKey, isQuota, msg);
-          }
-        } else {
-          await recordProviderTelemetry('google_places_new', true);
-          providersUsed.push('google_places');
-          let addedCount = 0;
-          for (const gp of data.places || []) {
-            const item = mapGooglePlaceToSearchItem(gp, lang);
-            if (!item || !isWithinBangladesh(item.lat, item.lng)) continue;
-            results.push(item);
-            addedCount++;
-          }
-          if (addedCount > 0) externalFetched = true;
-        }
-      } catch (err) {
-        await recordProviderTelemetry('google_places_new', false, (err as Error).message);
-      }
-
-      if (!externalFetched && !quotaExceeded) {
-        const geo = await forwardGeocodeGoogle(query, lang);
-        if (geo.quotaExceeded) quotaExceeded = true;
-        if (geo.results.length > 0) {
-          providersUsed.push('google_geocoding');
-          results.push(...geo.results);
-        }
-      }
-    }
-  }
-
-  // Deduplicate by proximity (< 80m) + same name & type
-  const deduped: SearchResultItem[] = [];
-  for (const item of results) {
-    const duplicate = deduped.some(
-      (existing) =>
-        existing.type === item.type &&
-        haversineDistanceKm(existing.lat, existing.lng, item.lat, item.lng) < 0.08 &&
-        existing.nameEn.toLowerCase() === item.nameEn.toLowerCase()
-    );
-    if (!duplicate) deduped.push(item);
-    if (deduped.length >= limit) break;
-  }
-
-  const payload = {
-    results: deduped,
-    providersUsed,
-    ...(quotaExceeded ? { quotaExceeded: true } : {}),
-  };
-  if (!quotaExceeded) setCached(cacheKey, payload, 300_000);
+  const arr = await res.arrayBuffer();
+  const payload = { buffer: Buffer.from(arr), contentType };
+  setCached(cacheKey, payload, 600_000);
   return payload;
-}
-
-export async function reverseGeocode(
-  lat: number,
-  lng: number,
-  lang: 'bn' | 'en' = 'en'
-) {
-  const cacheKey = `rev:${lang}:${lat.toFixed(4)}:${lng.toFixed(4)}`;
-  const cached = getCached<Record<string, unknown>>(cacheKey);
-  if (cached) return cached;
-
-  // Find nearest verified place in PostgreSQL
-  const nearestDb = await db
-    .select({
-      id: places.id,
-      nameEn: places.nameEn,
-      nameBn: places.nameBn,
-      categorySlug: places.categorySlug,
-      addressEn: places.addressEn,
-      lat: places.lat,
-      lng: places.lng,
-      distMeters: sql<number>`ST_DistanceSphere(ST_MakePoint(${places.lng}, ${places.lat}), ST_MakePoint(${lng}, ${lat}))`,
-    })
-    .from(places)
-    .orderBy(
-      sql`ST_DistanceSphere(ST_MakePoint(${places.lng}, ${places.lat}), ST_MakePoint(${lng}, ${lat}))`
-    )
-    .limit(1);
-
-  const googleKey = getGoogleMapsKey();
-  let quotaExceeded = false;
-
-  if (googleKey) {
-    const latchKey = `grev:${lang}:${lat.toFixed(4)}:${lng.toFixed(4)}`;
-    const latched = checkFailedLatch(latchKey);
-    if (latched) {
-      quotaExceeded = latched.quotaExceeded;
-    } else {
-      try {
-        const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
-        url.searchParams.set('latlng', `${lat},${lng}`);
-        url.searchParams.set('language', lang);
-        url.searchParams.set('key', googleKey);
-
-        const res = await fetch(url.toString(), { signal: AbortSignal.timeout(4500) });
-        const data = (await res.json()) as {
-          status?: string;
-          error_message?: string;
-          results?: Array<{
-            place_id?: string;
-            formatted_address?: string;
-            address_components?: Array<{
-              long_name: string;
-              short_name: string;
-              types: string[];
-            }>;
-          }>;
-        };
-
-        if (!res.ok || isQuotaErrorStatus(res.status, data.status)) {
-          const isQuota = isQuotaErrorStatus(res.status, data.status);
-          const msg =
-            data.error_message || `Google Reverse Geocode HTTP ${res.status} (${data.status})`;
-          await recordProviderTelemetry('google_geocoding', false, msg);
-          if (isQuota) quotaExceeded = true;
-          if (isQuota || res.status === 403 || res.status === 400) {
-            setFailedLatch(latchKey, isQuota, msg);
-          }
-        } else if (data.results && data.results.length > 0) {
-          await recordProviderTelemetry('google_geocoding', true);
-          const top = data.results[0];
-          const comps = top.address_components || [];
-          const findComp = (type: string) =>
-            comps.find((c) => c.types.includes(type))?.long_name || null;
-
-          const locality =
-            findComp('sublocality_level_1') ||
-            findComp('sublocality') ||
-            findComp('route') ||
-            findComp('locality') ||
-            findComp('administrative_area_level_2') ||
-            top.formatted_address?.split(',')[0] ||
-            `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-
-          const result = {
-            lat,
-            lng,
-            placeId: top.place_id || null,
-            nameEn: locality,
-            nameBn: lang === 'bn' && /[\u0980-\u09FF]/.test(locality) ? locality : null,
-            address: top.formatted_address || 'Bangladesh',
-            district: findComp('administrative_area_level_2'),
-            division: findComp('administrative_area_level_1'),
-            postcode: findComp('postal_code'),
-            nearestPlace: nearestDb[0] ?? null,
-            source: 'google_geocoding',
-            quotaExceeded: false,
-          };
-          setCached(cacheKey, result, 300_000);
-          return result;
-        }
-      } catch (err) {
-        await recordProviderTelemetry('google_geocoding', false, (err as Error).message);
-      }
-    }
-  }
-
-  return {
-    lat,
-    lng,
-    nameEn: nearestDb[0]?.nameEn || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-    nameBn: nearestDb[0]?.nameBn || null,
-    address: nearestDb[0]?.addressEn || 'Bangladesh',
-    nearestPlace: nearestDb[0] ?? null,
-    source: 'database',
-    ...(quotaExceeded ? { quotaExceeded: true } : {}),
-  };
 }
 
 const CATEGORY_GOOGLE_TYPES: Record<string, string[]> = {
@@ -984,30 +912,7 @@ export async function getNearbyPlaces(
   const results: SearchResultItem[] = [];
   let quotaExceeded = false;
 
-  // 1. Spatial query in PostgreSQL/PostGIS for verified Bangladesh places
-  const dbRows = await db
-    .select({
-      id: places.id,
-      osmId: places.osmId,
-      nameEn: places.nameEn,
-      nameBn: places.nameBn,
-      categorySlug: places.categorySlug,
-      addressEn: places.addressEn,
-      lat: places.lat,
-      lng: places.lng,
-      phone: places.phone,
-      openingHours: places.openingHours,
-      website: places.website,
-      verified: places.verified,
-      distKm: sql<number>`ST_DistanceSphere(ST_MakePoint(${places.lng}, ${places.lat}), ST_MakePoint(${lng}, ${lat})) / 1000.0`,
-    })
-    .from(places)
-    .where(categorySlug === 'all' ? sql`true` : eq(places.categorySlug, categorySlug))
-    .orderBy(
-      sql`ST_DistanceSphere(ST_MakePoint(${places.lng}, ${places.lat}), ST_MakePoint(${lng}, ${lat}))`
-    )
-    .limit(12);
-
+  const dbRows = dataStore.findNearestPlaces(lat, lng, categorySlug, 12);
   for (const row of dbRows) {
     if (row.distKm <= radiusKm * 4 || dbRows.length <= 6) {
       results.push({
@@ -1029,11 +934,9 @@ export async function getNearbyPlaces(
     }
   }
 
-  // 2. Google Places API (New) Nearby Search
-  const googleKey = getGoogleMapsKey();
+  const googleKey = getGoogleMapsApiKey();
   const includedTypes = CATEGORY_GOOGLE_TYPES[categorySlug];
-
-  if (googleKey && includedTypes) {
+  if (googleKey && includedTypes && dataStore.isProviderEnabled('google_places_new')) {
     const latchKey = `gnearby:${categorySlug}:${lat.toFixed(2)}:${lng.toFixed(2)}:${lang}`;
     const latched = checkFailedLatch(latchKey);
     if (latched) {
@@ -1047,44 +950,45 @@ export async function getNearbyPlaces(
             'X-Goog-Api-Key': googleKey,
             'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
             'X-Goog-FieldMask':
-              'places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryTypeDisplayName,places.googleMapsUri,places.rating,places.userRatingCount,places.businessStatus',
+              'places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryTypeDisplayName,places.googleMapsUri,places.rating,places.userRatingCount,places.businessStatus,places.photos',
           },
           body: JSON.stringify({
             includedTypes,
-            maxResultCount: 12,
-            rankPreference: categorySlug === 'all' ? 'POPULARITY' : 'DISTANCE',
+            maxResultCount: 15,
             languageCode: lang,
             regionCode: 'BD',
             locationRestriction: {
               circle: {
                 center: { latitude: lat, longitude: lng },
-                radius: Math.min(Math.max(radiusKm * 1000, 1000), 50_000),
+                radius: Math.min(Math.max(radiusKm * 1000, 1000), 50000),
               },
             },
           }),
-          signal: AbortSignal.timeout(4500),
+          signal: AbortSignal.timeout(5000),
         });
-
         const data = (await res.json()) as {
           error?: { status?: string; message?: string };
           places?: GooglePlaceNode[];
         };
-
         if (!res.ok) {
           const isQuota = isQuotaErrorStatus(res.status, data.error?.status);
-          const msg = data.error?.message || `Google Places Nearby HTTP ${res.status}`;
-          await recordProviderTelemetry('google_places_new', false, msg);
+          const msg = sanitizeErrorMessage(
+            data.error?.message || `Google Nearby Search HTTP ${res.status}`
+          );
+          dataStore.recordProviderUsage('google_places_new', false, msg);
           if (isQuota) quotaExceeded = true;
           if (isQuota || res.status === 403 || res.status === 400) {
             setFailedLatch(latchKey, isQuota, msg);
           }
         } else {
-          await recordProviderTelemetry('google_places_new', true);
+          dataStore.recordProviderUsage('google_places_new', true);
           for (const gp of data.places || []) {
             const item = mapGooglePlaceToSearchItem(gp, lang, { lat, lng });
             if (!item || !isWithinBangladesh(item.lat, item.lng)) continue;
             const duplicate = results.some(
-              (r) => haversineDistanceKm(r.lat, r.lng, item.lat, item.lng) < 0.08
+              (existing) =>
+                haversineDistanceKm(existing.lat, existing.lng, item.lat, item.lng) < 0.08 &&
+                existing.nameEn.toLowerCase() === item.nameEn.toLowerCase()
             );
             if (!duplicate) {
               results.push({
@@ -1095,7 +999,11 @@ export async function getNearbyPlaces(
           }
         }
       } catch (err) {
-        await recordProviderTelemetry('google_places_new', false, (err as Error).message);
+        dataStore.recordProviderUsage(
+          'google_places_new',
+          false,
+          sanitizeErrorMessage((err as Error).message)
+        );
       }
     }
   }
@@ -1141,15 +1049,14 @@ export async function calculateRoute(params: {
         }
       : {};
 
-  const googleKey = getGoogleMapsKey();
-  if (!googleKey) {
-    throw new Error('Google Maps Platform API key is not configured.');
+  const googleKey = getGoogleMapsApiKey();
+  if (!googleKey || !dataStore.isProviderEnabled('google_routes')) {
+    throw new Error('Google Routes API is disabled or unconfigured.');
   }
 
   const wpKey = waypoints.map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`).join('->');
   const latchKey = `groute:${wpKey}:${mode}:${lang}`;
   const latched = checkFailedLatch(latchKey);
-
   if (latched) {
     return {
       provider: 'Google Routes API',
@@ -1195,7 +1102,8 @@ export async function calculateRoute(params: {
   if (intermediates.length > 0) {
     body.intermediates = intermediates;
   }
-  // routingPreference is ONLY supported for DRIVE / TWO_WHEELER (not WALK or BICYCLE)
+
+  // routingPreference is ONLY supported for DRIVE / TWO_WHEELER
   if (travelMode === 'DRIVE') {
     body.routingPreference = 'TRAFFIC_AWARE';
   }
@@ -1237,8 +1145,8 @@ export async function calculateRoute(params: {
 
     if (!res.ok) {
       const isQuota = isQuotaErrorStatus(res.status, data.error?.status);
-      const msg = data.error?.message || `Google Routes HTTP ${res.status}`;
-      await recordProviderTelemetry('google_routes', false, msg);
+      const msg = sanitizeErrorMessage(data.error?.message || `Google Routes HTTP ${res.status}`);
+      dataStore.recordProviderUsage('google_routes', false, msg);
       if (isQuota || res.status === 403 || res.status === 400) {
         setFailedLatch(latchKey, isQuota, msg);
       }
@@ -1252,8 +1160,7 @@ export async function calculateRoute(params: {
       };
     }
 
-    await recordProviderTelemetry('google_routes', true);
-
+    dataStore.recordProviderUsage('google_routes', true);
     if (!data.routes || data.routes.length === 0) {
       return {
         provider: 'Google Routes API',
@@ -1313,26 +1220,20 @@ export async function calculateRoute(params: {
       ...betaWarning,
     };
   } catch (err) {
-    const msg = (err as Error).message;
-    await recordProviderTelemetry('google_routes', false, msg);
+    const msg = sanitizeErrorMessage((err as Error).message);
+    dataStore.recordProviderUsage('google_routes', false, msg);
     throw new Error(msg || 'Google Routes API unavailable');
   }
 }
 
-export async function getLiveTrafficIncidents(_bbox: {
-  minLng: number;
-  minLat: number;
-  maxLng: number;
-  maxLat: number;
-}) {
-  if (getGoogleMapsKey()) {
+export function getLiveTrafficIncidents() {
+  if (getGoogleMapsApiKey() && dataStore.isProviderEnabled('google_maps_js')) {
     return {
       available: true,
       provider: 'Google Maps TrafficLayer',
       incidents: [],
     };
   }
-
   return {
     available: false,
     provider: null,

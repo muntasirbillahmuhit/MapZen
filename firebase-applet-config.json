@@ -1,11 +1,11 @@
 {
-  "projectId": "model-pentameter-vcf5x",
-  "appId": "1:294334827200:web:1815a9fa805096f4aabb25",
-  "apiKey": "AIzaSyAwdYBHo79DxrV7XRpojMWGqp_A9w1Y1ZE",
-  "authDomain": "model-pentameter-vcf5x.firebaseapp.com",
-  "storageBucket": "model-pentameter-vcf5x.firebasestorage.app",
-  "messagingSenderId": "294334827200",
+  "projectId": "",
+  "appId": "",
+  "apiKey": "",
+  "authDomain": "",
+  "storageBucket": "",
+  "messagingSenderId": "",
   "measurementId": "",
-  "oAuthClientId": "294334827200-pm50sk5etd6dpts0a81us4jh646nl092.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

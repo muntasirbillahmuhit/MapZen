@@ -1,7 +1,7 @@
 export type Language = 'bn' | 'en';
 export type BaseMapLayer = 'standard' | 'satellite' | 'terrain';
 export type TravelMode = 'driving' | 'walking' | 'cycling';
-export type NavTab = 'explore' | 'saved' | 'contribute' | 'offline' | 'profile';
+export type NavTab = 'home' | 'explore' | 'saved' | 'more';
 
 export interface BBox {
   minLng: number;
@@ -29,12 +29,15 @@ export interface SearchResultItem {
   phone?: string | null;
   openingHours?: string | null;
   regularOpeningHoursText?: string[] | null;
+  openNow?: boolean | null;
   website?: string | null;
   googleMapsUri?: string | null;
   rating?: number | null;
   userRatingCount?: number | null;
   primaryTypeDisplayName?: string | null;
   businessStatus?: string | null;
+  editorialSummary?: string | null;
+  photos?: string[] | null;
   verified?: boolean;
 }
 
